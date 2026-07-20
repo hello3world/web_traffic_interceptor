@@ -1,0 +1,30 @@
+services:
+  backend:
+    build: ./backend
+    container_name: wsi-backend
+    ports:
+      - "${UI_PORT:-8888}:8000"   # веб-интерфейс + API (хост-порт можно переопределить: UI_PORT=9000)
+    environment:
+      - DB_PATH=/data/app.db
+    volumes:
+      - db-data:/data
+    restart: unless-stopped
+
+  mitmproxy:
+    build: ./mitmproxy
+    container_name: wsi-mitmproxy
+    user: root                       # entrypoint образа сделает chown ~/.mitmproxy и сбросит права
+    ports:
+      - "${PROXY_PORT:-8887}:8080"   # HTTP/WS-прокси (хост-порт можно переопределить: PROXY_PORT=9090)
+    environment:
+      - BACKEND_URL=http://backend:8000
+      - RULES_TTL=2.0
+    volumes:
+      - mitm-certs:/home/mitmproxy/.mitmproxy   # CA-сертификаты (для установки на клиенте)
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  mitm-certs:

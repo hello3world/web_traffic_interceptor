@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebSocket Interceptor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            base: "#0b0f17",
+            panel: "#121826",
+            panel2: "#1a2233",
+            edge: "#243049",
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-thumb { background: #2a3550; border-radius: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    .fade-in { animation: fade 0.25s ease; }
+    @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  </style>
+</head>
+<body class="bg-base text-slate-200 min-h-screen antialiased">
+  <!-- Header -->
+  <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
+      <div class="flex items-center gap-2">
+        <span class="text-xl">📡</span>
+        <h1 class="text-lg font-semibold tracking-tight">WebSocket Interceptor</h1>
+      </div>
+      <nav class="flex gap-1 ml-4">
+        <button data-tab="logs" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Логи</button>
+        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Правила</button>
+      </nav>
+      <div class="ml-auto flex items-center gap-2 text-sm">
+        <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span id="wsStatus" class="text-slate-400">подключение…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-5">
+    <!-- ======================= ЛОГИ ======================= -->
+    <section id="tab-logs">
+      <div class="flex flex-wrap items-center gap-2 mb-4">
+        <select id="fltSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
+          <option value="">Все сокеты</option>
+          <option value="WS">WS</option>
+          <option value="List WS">List WS</option>
+          <option value="Chip WS">Chip WS</option>
+        </select>
+        <label class="flex items-center gap-2 text-sm bg-panel border border-edge rounded-md px-3 py-1.5 cursor-pointer">
+          <input id="fltChanged" type="checkbox" class="accent-emerald-500" />
+          Только изменённые
+        </label>
+        <input id="fltSearch" type="text" placeholder="Поиск по тексту…"
+               class="flex-1 min-w-[160px] bg-panel border border-edge rounded-md px-3 py-1.5 text-sm" />
+        <button id="btnPause" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-slate-500">⏸ Пауза</button>
+        <button id="btnClear" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">🗑 Очистить</button>
+      </div>
+
+      <div id="logList" class="space-y-2"></div>
+      <div id="logEmpty" class="text-center text-slate-500 py-20">
+        <div class="text-4xl mb-2">🕸️</div>
+        Пока нет трафика.<br />
+        Направьте браузер через прокси <code class="text-slate-400">127.0.0.1:8887</code> — как только откроется WebSocket,<br />
+        здесь появятся события соединений (🔌) и перехваченные сообщения.
+      </div>
+    </section>
+
+    <!-- ======================= ПРАВИЛА ======================= -->
+    <section id="tab-rules" class="hidden">
+      <div id="socketsPanel" class="grid gap-4"></div>
+    </section>
+  </main>
+
+  <!-- Тосты -->
+  <div id="toasts" class="fixed bottom-4 right-4 z-50 space-y-2"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
