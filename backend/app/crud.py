@@ -170,7 +170,8 @@ async def update_message(
             "updated_at = datetime('now')" if k == "updated_at" else f"{k} = ?"
             for k in fields
         )
-        values = [v for k, v in fields.items() if k != "updated_at"] + [message_id]
+        values = [v for k, v in fields.items() if k != "updated_at"] + \
+            [message_id]
         await db.execute(
             f"UPDATE messages SET {assignments} WHERE id = ?", values
         )
