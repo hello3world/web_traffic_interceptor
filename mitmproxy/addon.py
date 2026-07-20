@@ -21,6 +21,7 @@ mitmproxy addon: перехват WebSocket-кадров (сервер -> кли
 """
 
 import os
+import re
 import json
 import time
 import asyncio
@@ -84,6 +85,61 @@ def apply_rules(data, set_keys: dict, replace_values: dict) -> bool:
                 data[i] = replace_values[item]
                 changed = True
 
+    return changed
+
+
+_PATH_PART = re.compile(r"([^.\[\]]+)|\[(\d+)\]")
+
+
+def _parse_path(path: str) -> list:
+    """
+    Разобрать JSON-путь в список токенов: строка для ключа, int для
+    индекса. Пример: "chains[0].tempChip" -> ["chains", 0, "tempChip"].
+    """
+    tokens: list = []
+    for m in _PATH_PART.finditer(path):
+        key, idx = m.group(1), m.group(2)
+        if idx is not None:
+            tokens.append(int(idx))
+        else:
+            tokens.append(key)
+    return tokens
+
+
+def _set_by_path(data, tokens: list, value) -> bool:
+    """Выставить значение по точному пути. Создаёт True, если изменил."""
+    if not tokens:
+        return False
+    cur = data
+    for t in tokens[:-1]:
+        if isinstance(t, int):
+            if isinstance(cur, list) and 0 <= t < len(cur):
+                cur = cur[t]
+            else:
+                return False
+        else:
+            if isinstance(cur, dict) and t in cur:
+                cur = cur[t]
+            else:
+                return False
+    last = tokens[-1]
+    if isinstance(last, int):
+        if isinstance(cur, list) and 0 <= last < len(cur) and cur[last] != value:
+            cur[last] = value
+            return True
+    else:
+        if isinstance(cur, dict) and last in cur and cur[last] != value:
+            cur[last] = value
+            return True
+    return False
+
+
+def apply_paths(data, set_paths: dict) -> bool:
+    """Применить точечные подмены по пути. Возвращает True, если что-то изменил."""
+    changed = False
+    for path, value in set_paths.items():
+        if _set_by_path(data, _parse_path(path), value):
+            changed = True
     return changed
 
 
@@ -187,8 +243,12 @@ class Interceptor:
         cfg = rules.get(socket, {})
         set_keys = cfg.get("set_keys", {})
         replace_values = cfg.get("replace_values", {})
+        set_paths = cfg.get("set_paths", {})
 
         changed = apply_rules(data, set_keys, replace_values)
+        # точечные подмены по пути — после рекурсивных, чтобы иметь приоритет
+        if apply_paths(data, set_paths):
+            changed = True
         after_text = None
         if changed:
             after_text = json.dumps(

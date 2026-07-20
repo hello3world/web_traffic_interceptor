@@ -70,7 +70,9 @@ function setTab(name) {
   });
   $("#tab-logs").classList.toggle("hidden", name !== "logs");
   $("#tab-rules").classList.toggle("hidden", name !== "rules");
+  $("#tab-messages").classList.toggle("hidden", name !== "messages");
   if (name === "rules") loadRules();
+  if (name === "messages") loadMessages();
 }
 
 // ---------------------------------------------------------------------------
@@ -267,12 +269,20 @@ function socketCard(socket, setting, rules) {
 
 function ruleRow(rule) {
   const row = el("div", "flex flex-wrap items-center gap-2 bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
-  const isSetKey = rule.rule_type === "set_key";
-  const descr = isSetKey
-    ? `ключ <b class="text-slate-200">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`
-    : `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+  const t = rule.rule_type;
+  let tag, descr;
+  if (t === "set_key") {
+    tag = "set_key";
+    descr = `ключ <b class="text-slate-200">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+  } else if (t === "set_path") {
+    tag = "set_path";
+    descr = `путь <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+  } else {
+    tag = "replace";
+    descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+  }
   row.innerHTML = `
-    <span class="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-300 text-xs">${isSetKey ? "set_key" : "replace"}</span>
+    <span class="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-300 text-xs">${tag}</span>
     <span>${descr}</span>
     <span class="text-xs text-slate-500">(${esc(rule.value_type)})</span>
     <label class="flex items-center gap-1 ml-auto text-xs text-slate-400 cursor-pointer">
@@ -371,6 +381,274 @@ function cssEsc(s) {
 }
 
 // ---------------------------------------------------------------------------
+// СООБЩЕНИЯ (вставка сырого кадра → поля → правка → CRUD → правила по пути)
+// ---------------------------------------------------------------------------
+const editor = {
+  raw: null,        // исходный распарсенный объект
+  current: null,    // редактируемая глубокая копия
+  rawFlat: null,    // кэш плоской карты исходника
+  editingId: null,  // id, если редактируем сохранённое сообщение
+};
+
+// Разбор пути "chains[0].tempChip" → ["chains", 0, "tempChip"] (как в аддоне).
+function parsePath(path) {
+  const tokens = [];
+  const re = /([^.\[\]]+)|\[(\d+)\]/g;
+  let m;
+  while ((m = re.exec(path))) {
+    tokens.push(m[2] !== undefined ? Number(m[2]) : m[1]);
+  }
+  return tokens;
+}
+
+function setByPath(obj, path, value) {
+  const tokens = parsePath(path);
+  let cur = obj;
+  for (let i = 0; i < tokens.length - 1; i++) cur = cur[tokens[i]];
+  cur[tokens[tokens.length - 1]] = value;
+}
+
+// Плоская карта {path: скаляр}. Формат путей совпадает с backend _flatten.
+function flatten(obj, prefix = "", out = {}) {
+  if (Array.isArray(obj)) {
+    obj.forEach((v, i) => {
+      const p = `${prefix}[${i}]`;
+      if (v && typeof v === "object") flatten(v, p, out);
+      else out[p] = v;
+    });
+  } else if (obj && typeof obj === "object") {
+    for (const k of Object.keys(obj)) {
+      const p = prefix ? `${prefix}.${k}` : k;
+      const v = obj[k];
+      if (v && typeof v === "object") flatten(v, p, out);
+      else out[p] = v;
+    }
+  } else if (prefix) {
+    out[prefix] = obj;
+  }
+  return out;
+}
+
+function inferType(v) {
+  if (typeof v === "boolean") return "boolean";
+  if (typeof v === "number") return "number";
+  return "string";
+}
+
+function updateChangedCount() {
+  const rawFlat = editor.rawFlat || {};
+  const curFlat = flatten(editor.current);
+  let n = 0;
+  for (const p of Object.keys(curFlat)) {
+    if (String(rawFlat[p]) !== String(curFlat[p])) n++;
+  }
+  $("#msgChangedCount").textContent = n ? `изменено полей: ${n}` : "нет изменений";
+}
+
+function applyFieldEdit(path, type, rawStr, input) {
+  let value;
+  if (type === "boolean") value = rawStr === "true";
+  else if (type === "number") {
+    const n = Number(rawStr);
+    value = rawStr.trim() !== "" && !Number.isNaN(n) ? n : rawStr;
+  } else value = rawStr;
+  setByPath(editor.current, path, value);
+  const changed = String((editor.rawFlat || {})[path]) !== String(value);
+  input.classList.toggle("border-emerald-500", changed);
+  input.classList.toggle("text-emerald-300", changed);
+  input.classList.toggle("border-edge", !changed);
+  updateChangedCount();
+}
+
+function renderFields() {
+  const container = $("#msgFields");
+  container.innerHTML = "";
+  if (!editor.current) {
+    $("#msgActions").classList.add("hidden");
+    return;
+  }
+  const rawFlat = editor.rawFlat || {};
+  const curFlat = flatten(editor.current);
+  const paths = Object.keys(curFlat);
+  if (!paths.length) {
+    container.appendChild(el("div", "text-slate-500 text-sm", "В сообщении нет полей."));
+  }
+  for (const path of paths) {
+    const val = curFlat[path];
+    const type = inferType(val);
+    const changed = String(rawFlat[path]) !== String(val);
+    const row = el("div", "flex items-center gap-2");
+    const label = el(
+      "span",
+      `font-mono text-xs truncate flex-1 min-w-0 ${changed ? "text-emerald-300" : "text-slate-400"}`,
+      esc(path)
+    );
+    label.title = path;
+    row.appendChild(label);
+
+    let input;
+    if (type === "boolean") {
+      input = el("select", "bg-panel2 border border-edge rounded px-2 py-1 text-xs w-40 text-slate-200");
+      input.innerHTML = `<option value="true">true</option><option value="false">false</option>`;
+      input.value = val ? "true" : "false";
+    } else {
+      input = el(
+        "input",
+        `bg-panel2 border rounded px-2 py-1 text-xs w-40 ${changed ? "border-emerald-500 text-emerald-300" : "border-edge text-slate-200"}`
+      );
+      input.value = val === null ? "null" : String(val);
+    }
+    input.addEventListener("input", () => applyFieldEdit(path, type, input.value, input));
+    input.addEventListener("change", () => applyFieldEdit(path, type, input.value, input));
+    row.appendChild(input);
+    container.appendChild(row);
+  }
+  $("#msgActions").classList.remove("hidden");
+  updateChangedCount();
+}
+
+function msgParse() {
+  const txt = $("#msgRaw").value.trim();
+  if (!txt) {
+    toast("Вставьте JSON-сообщение", "err");
+    return;
+  }
+  let obj;
+  try {
+    obj = JSON.parse(txt);
+  } catch (e) {
+    toast("Некорректный JSON: " + e.message, "err");
+    return;
+  }
+  editor.raw = obj;
+  editor.current = JSON.parse(JSON.stringify(obj));
+  editor.rawFlat = flatten(obj);
+  renderFields();
+  toast("Разложено на поля");
+}
+
+function msgNew() {
+  editor.raw = editor.current = editor.rawFlat = null;
+  editor.editingId = null;
+  $("#msgName").value = "";
+  $("#msgSocket").value = "";
+  $("#msgRaw").value = "";
+  $("#msgFields").innerHTML = "";
+  $("#msgActions").classList.add("hidden");
+  $("#msgChangedCount").textContent = "";
+}
+
+async function saveMessage() {
+  if (!editor.current) {
+    toast("Сначала разложите сообщение на поля", "err");
+    return null;
+  }
+  const name = $("#msgName").value.trim();
+  const socket = $("#msgSocket").value;
+  if (!name) {
+    toast("Укажите название сообщения", "err");
+    return null;
+  }
+  const payload = {
+    name,
+    socket: socket || null,
+    raw_json: JSON.stringify(editor.raw),
+    edited_json: JSON.stringify(editor.current),
+  };
+  try {
+    let saved;
+    if (editor.editingId) {
+      saved = await api(`/api/messages/${editor.editingId}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      saved = await api("/api/messages", { method: "POST", body: JSON.stringify(payload) });
+      editor.editingId = saved.id;
+    }
+    toast("Сообщение сохранено");
+    loadMessages();
+    return saved.id;
+  } catch (e) {
+    toast(e.message, "err");
+    return null;
+  }
+}
+
+async function genRulesForId(id) {
+  try {
+    const res = await api(`/api/messages/${id}/generate-rules`, { method: "POST" });
+    if (res.created > 0) toast(`Создано/обновлено правил: ${res.created}`);
+    else toast("Изменений не найдено — правила не созданы", "info");
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+async function genRulesFromEditor() {
+  if (!$("#msgSocket").value) {
+    toast("Для генерации правил выберите сокет", "err");
+    return;
+  }
+  const id = await saveMessage();
+  if (id) await genRulesForId(id);
+}
+
+function loadMessageIntoEditor(m) {
+  editor.editingId = m.id;
+  editor.raw = JSON.parse(m.raw_json);
+  editor.current = JSON.parse(m.edited_json);
+  editor.rawFlat = flatten(editor.raw);
+  $("#msgName").value = m.name;
+  $("#msgSocket").value = m.socket || "";
+  $("#msgRaw").value = prettyJSON(m.raw_json);
+  renderFields();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function msgCard(m) {
+  const card = el("div", "bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
+  const badge = SOCKET_COLORS[m.socket] || "bg-slate-600/20 text-slate-400 border-slate-600/40";
+  card.innerHTML = `
+    <div class="flex items-center gap-2">
+      <span class="font-medium text-slate-200 truncate">${esc(m.name)}</span>
+      <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || "— сокет —")}</span>
+      <span class="ml-auto flex gap-1">
+        <button data-load="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-sky-500 hover:text-sky-300 text-xs">Открыть</button>
+        <button data-gen="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-emerald-500 hover:text-emerald-300 text-xs">⚙ Правила</button>
+        <button data-del="${m.id}" class="px-2 py-0.5 rounded text-red-400/80 hover:text-red-400 text-xs">✕</button>
+      </span>
+    </div>`;
+  card.querySelector(`[data-load="${m.id}"]`).addEventListener("click", () => loadMessageIntoEditor(m));
+  card.querySelector(`[data-gen="${m.id}"]`).addEventListener("click", () => genRulesForId(m.id));
+  card.querySelector(`[data-del="${m.id}"]`).addEventListener("click", async () => {
+    if (!confirm(`Удалить сообщение «${m.name}»?`)) return;
+    try {
+      await api(`/api/messages/${m.id}`, { method: "DELETE" });
+      if (editor.editingId === m.id) msgNew();
+      toast("Сообщение удалено");
+      loadMessages();
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+  return card;
+}
+
+async function loadMessages() {
+  const list = $("#msgList");
+  list.innerHTML = '<div class="text-slate-500 text-sm">Загрузка…</div>';
+  try {
+    const msgs = await api("/api/messages");
+    list.innerHTML = "";
+    if (!msgs.length) {
+      list.appendChild(el("div", "text-slate-500 text-sm", "Пока нет сохранённых сообщений."));
+      return;
+    }
+    for (const m of msgs) list.appendChild(msgCard(m));
+  } catch (e) {
+    list.innerHTML = `<div class="text-red-400 text-sm">Ошибка загрузки: ${esc(e.message)}</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Инициализация
 // ---------------------------------------------------------------------------
 function init() {
@@ -402,6 +680,12 @@ function init() {
       toast(e.message, "err");
     }
   });
+
+  // Вкладка «Сообщения»
+  $("#msgParse").addEventListener("click", msgParse);
+  $("#msgNew").addEventListener("click", msgNew);
+  $("#msgSave").addEventListener("click", saveMessage);
+  $("#msgGen").addEventListener("click", genRulesFromEditor);
 
   loadInitialLogs();
   connectWS();

@@ -13,7 +13,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import crud, database
-from .models import RuleCreate, RuleUpdate, SettingUpdate, LogIn
+from .models import (
+    RuleCreate,
+    RuleUpdate,
+    SettingUpdate,
+    LogIn,
+    MessageCreate,
+    MessageUpdate,
+)
 
 STATIC_DIR = pathlib.Path(__file__).resolve().parent.parent / "static"
 
@@ -160,6 +167,83 @@ async def api_clear_logs():
 
 
 # --------------------------------------------------------------------------
+# MESSAGES API (сохранённые сокет-сообщения + генерация правил)
+# --------------------------------------------------------------------------
+@app.get("/api/messages")
+async def api_list_messages():
+    db = await database.get_db()
+    try:
+        return await crud.list_messages(db)
+    finally:
+        await db.close()
+
+
+@app.post("/api/messages")
+async def api_create_message(msg: MessageCreate):
+    db = await database.get_db()
+    try:
+        return await crud.create_message(db, msg)
+    finally:
+        await db.close()
+
+
+@app.get("/api/messages/{message_id}")
+async def api_get_message(message_id: int):
+    db = await database.get_db()
+    try:
+        row = await crud.get_message(db, message_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        return row
+    finally:
+        await db.close()
+
+
+@app.put("/api/messages/{message_id}")
+async def api_update_message(message_id: int, patch: MessageUpdate):
+    db = await database.get_db()
+    try:
+        updated = await crud.update_message(db, message_id, patch)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        return updated
+    finally:
+        await db.close()
+
+
+@app.delete("/api/messages/{message_id}")
+async def api_delete_message(message_id: int):
+    db = await database.get_db()
+    try:
+        ok = await crud.delete_message(db, message_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="message not found")
+        return {"ok": True}
+    finally:
+        await db.close()
+
+
+@app.post("/api/messages/{message_id}/generate-rules")
+async def api_generate_rules(message_id: int):
+    """Создать правила set_path из разницы raw ↔ edited сохранённого сообщения."""
+    db = await database.get_db()
+    try:
+        msg = await crud.get_message(db, message_id)
+        if msg is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        try:
+            created = await crud.generate_path_rules(db, msg)
+        except json.JSONDecodeError:
+            raise HTTPException(
+                status_code=400, detail="некорректный JSON в сообщении")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"created": len(created), "rules": created}
+    finally:
+        await db.close()
+
+
+# --------------------------------------------------------------------------
 # INTERNAL API (для аддона mitmproxy)
 # --------------------------------------------------------------------------
 @app.get("/api/internal/rules")
@@ -182,6 +266,7 @@ async def internal_rules():
             "enabled": bool(s["enabled"]),
             "set_keys": {},
             "replace_values": {},
+            "set_paths": {},
         }
 
     for r in rules:
@@ -190,13 +275,16 @@ async def internal_rules():
         socket = r["socket"]
         bucket = grouped.setdefault(
             socket,
-            {"url_match": "", "enabled": True, "set_keys": {}, "replace_values": {}},
+            {"url_match": "", "enabled": True, "set_keys": {},
+                "replace_values": {}, "set_paths": {}},
         )
         casted = _cast_value(r["new_value"], r["value_type"])
         if r["rule_type"] == "set_key" and r["match_key"]:
             bucket["set_keys"][r["match_key"]] = casted
         elif r["rule_type"] == "replace_value" and r["match_value"] is not None:
             bucket["replace_values"][r["match_value"]] = casted
+        elif r["rule_type"] == "set_path" and r["match_key"]:
+            bucket["set_paths"][r["match_key"]] = casted
 
     return grouped
 
@@ -250,6 +338,11 @@ async def ws_logs(ws: WebSocket):
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    return FileResponse(STATIC_DIR / "favicon.png")
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

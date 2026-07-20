@@ -3,7 +3,7 @@
 from typing import Optional, Literal
 from pydantic import BaseModel
 
-RuleType = Literal["set_key", "replace_value"]
+RuleType = Literal["set_key", "replace_value", "set_path"]
 ValueType = Literal["string", "number", "boolean", "json"]
 
 
@@ -61,3 +61,31 @@ class LogIn(BaseModel):
 class LogOut(LogIn):
     id: int
     ts: str
+
+
+# --------------------------------------------------------------------------
+# Сохранённые сокет-сообщения (шаблоны для генерации правил по пути)
+# --------------------------------------------------------------------------
+class MessageBase(BaseModel):
+    name: str
+    socket: Optional[str] = None
+    # исходный (сырой) кадр и отредактированный пользователем вариант — оба JSON-строки
+    raw_json: str
+    edited_json: str
+
+
+class MessageCreate(MessageBase):
+    pass
+
+
+class MessageUpdate(BaseModel):
+    name: Optional[str] = None
+    socket: Optional[str] = None
+    raw_json: Optional[str] = None
+    edited_json: Optional[str] = None
+
+
+class Message(MessageBase):
+    id: int
+    created_at: str
+    updated_at: str

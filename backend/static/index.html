@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WebSocket Interceptor</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/favicon-180.png" />
+  <link rel="shortcut icon" href="/static/favicon.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -32,13 +37,17 @@
   <!-- Header -->
   <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
     <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
-      <div class="flex items-center gap-2">
-        <span class="text-xl">📡</span>
-        <h1 class="text-lg font-semibold tracking-tight">WebSocket Interceptor</h1>
+      <div class="flex items-center gap-2.5">
+        <img src="/static/icon.png" alt="WebSocket Interceptor"
+             class="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.4)]" />
+        <h1 class="text-lg font-bold tracking-tight leading-none">
+          <span class="text-white">WebSocket</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
+        </h1>
       </div>
       <nav class="flex gap-1 ml-4">
         <button data-tab="logs" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Логи</button>
         <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Правила</button>
+        <button data-tab="messages" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Сообщения</button>
       </nav>
       <div class="ml-auto flex items-center gap-2 text-sm">
         <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
@@ -79,6 +88,43 @@
     <!-- ======================= ПРАВИЛА ======================= -->
     <section id="tab-rules" class="hidden">
       <div id="socketsPanel" class="grid gap-4"></div>
+    </section>
+
+    <!-- ======================= СООБЩЕНИЯ ======================= -->
+    <section id="tab-messages" class="hidden">
+      <div class="grid lg:grid-cols-2 gap-4">
+        <!-- Редактор: вставка + разбор на поля -->
+        <div class="bg-panel border border-edge rounded-lg p-4 space-y-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="msgName" placeholder="Название (напр. Перегрев M60s+)"
+                   class="flex-1 min-w-[160px] bg-panel2 border border-edge rounded px-3 py-1.5 text-sm text-slate-200" />
+            <select id="msgSocket" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm">
+              <option value="">— сокет —</option>
+              <option value="WS">WS</option>
+              <option value="List WS">List WS</option>
+              <option value="Chip WS">Chip WS</option>
+            </select>
+          </div>
+          <textarea id="msgRaw" rows="7" placeholder="Вставьте сюда сырой JSON-кадр из лога…"
+                    class="w-full bg-panel2 border border-edge rounded px-3 py-2 text-xs font-mono text-slate-200"></textarea>
+          <div class="flex flex-wrap gap-2">
+            <button id="msgParse" class="px-3 py-1.5 rounded bg-sky-600/80 hover:bg-sky-600 text-white text-sm">Разложить на поля</button>
+            <button id="msgNew" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-slate-500 text-sm">Очистить</button>
+          </div>
+          <div id="msgFields" class="space-y-1 max-h-[430px] overflow-auto"></div>
+          <div id="msgActions" class="hidden flex-wrap gap-2 pt-3 border-t border-edge items-center">
+            <button id="msgSave" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 text-sm">💾 Сохранить</button>
+            <button id="msgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">⚙ Сохранить и создать правила</button>
+            <span id="msgChangedCount" class="text-xs text-slate-400 ml-auto"></span>
+          </div>
+        </div>
+
+        <!-- Список сохранённых сообщений -->
+        <div class="bg-panel border border-edge rounded-lg p-4">
+          <div class="text-sm text-slate-400 mb-3">Сохранённые сообщения</div>
+          <div id="msgList" class="space-y-2"></div>
+        </div>
+      </div>
     </section>
   </main>
 

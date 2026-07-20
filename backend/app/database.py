@@ -21,7 +21,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS rules (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     socket      TEXT NOT NULL,
-    rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value')),
+    rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path')),
     match_key   TEXT,
     match_value TEXT,
     new_value   TEXT NOT NULL,
@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS settings (
     url_match TEXT NOT NULL,
     enabled   INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    socket      TEXT,
+    raw_json    TEXT NOT NULL,
+    edited_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -61,12 +71,43 @@ async def get_db() -> aiosqlite.Connection:
 
 
 async def _migrate(conn: aiosqlite.Connection) -> None:
-    """Лёгкие миграции для уже существующих баз (добавление новых колонок)."""
+    """Лёгкие миграции для уже существующих баз (новые колонки/типы)."""
+    # logs.event — добавление колонки события
     cur = await conn.execute("PRAGMA table_info(logs)")
     cols = {row[1] for row in await cur.fetchall()}
     if "event" not in cols:
         await conn.execute(
             "ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'"
+        )
+
+    # rules.rule_type — старый CHECK не знает 'set_path'. SQLite не умеет
+    # менять CHECK — пересоздаём таблицу с сохранением данных.
+    cur = await conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='rules'"
+    )
+    row = await cur.fetchone()
+    if row and row[0] and "set_path" not in row[0]:
+        await conn.executescript(
+            """
+            ALTER TABLE rules RENAME TO rules_old;
+            CREATE TABLE rules (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                socket      TEXT NOT NULL,
+                rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path')),
+                match_key   TEXT,
+                match_value TEXT,
+                new_value   TEXT NOT NULL,
+                value_type  TEXT NOT NULL DEFAULT 'string'
+                            CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            INSERT INTO rules (id, socket, rule_type, match_key, match_value,
+                               new_value, value_type, enabled, created_at)
+                SELECT id, socket, rule_type, match_key, match_value,
+                       new_value, value_type, enabled, created_at FROM rules_old;
+            DROP TABLE rules_old;
+            """
         )
 
 

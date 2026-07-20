@@ -1,9 +1,10 @@
-"""Запросы к БД для правил, логов и настроек сокетов."""
+"""Запросы к БД для правил, логов, настроек сокетов и сохранённых сообщений."""
 
+import json
 from typing import Optional
 import aiosqlite
 
-from .models import RuleCreate, RuleUpdate, LogIn, SettingUpdate
+from .models import RuleCreate, RuleUpdate, LogIn, SettingUpdate, MessageCreate, MessageUpdate
 
 
 # --------------------------------------------------------------------------
@@ -95,7 +96,8 @@ async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
     cur = await db.execute(
         """INSERT INTO logs (socket, url, changed, before_json, after_json, event)
            VALUES (?, ?, ?, ?, ?, ?)""",
-        (log.socket, log.url, int(log.changed), log.before_json, log.after_json, log.event),
+        (log.socket, log.url, int(log.changed),
+         log.before_json, log.after_json, log.event),
     )
     await db.commit()
     row_cur = await db.execute("SELECT * FROM logs WHERE id = ?", (cur.lastrowid,))
@@ -131,3 +133,127 @@ async def clear_logs(db: aiosqlite.Connection) -> int:
     cur = await db.execute("DELETE FROM logs")
     await db.commit()
     return cur.rowcount
+
+
+# --------------------------------------------------------------------------
+# MESSAGES (сохранённые сокет-сообщения)
+# --------------------------------------------------------------------------
+async def list_messages(db: aiosqlite.Connection) -> list[dict]:
+    cur = await db.execute("SELECT * FROM messages ORDER BY id DESC")
+    rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def get_message(db: aiosqlite.Connection, message_id: int) -> Optional[dict]:
+    cur = await db.execute("SELECT * FROM messages WHERE id = ?", (message_id,))
+    row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def create_message(db: aiosqlite.Connection, msg: MessageCreate) -> dict:
+    cur = await db.execute(
+        """INSERT INTO messages (name, socket, raw_json, edited_json)
+           VALUES (?, ?, ?, ?)""",
+        (msg.name, msg.socket, msg.raw_json, msg.edited_json),
+    )
+    await db.commit()
+    return await get_message(db, cur.lastrowid)
+
+
+async def update_message(
+    db: aiosqlite.Connection, message_id: int, patch: MessageUpdate
+) -> Optional[dict]:
+    fields = patch.model_dump(exclude_unset=True)
+    if fields:
+        fields["updated_at"] = None  # перепишем ниже через datetime('now')
+        assignments = ", ".join(
+            "updated_at = datetime('now')" if k == "updated_at" else f"{k} = ?"
+            for k in fields
+        )
+        values = [v for k, v in fields.items() if k != "updated_at"] + [message_id]
+        await db.execute(
+            f"UPDATE messages SET {assignments} WHERE id = ?", values
+        )
+        await db.commit()
+    return await get_message(db, message_id)
+
+
+async def delete_message(db: aiosqlite.Connection, message_id: int) -> bool:
+    cur = await db.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+    await db.commit()
+    return cur.rowcount > 0
+
+
+# --------------------------------------------------------------------------
+# Генерация правил по пути из разницы raw ↔ edited
+# --------------------------------------------------------------------------
+def _flatten(obj, prefix: str = "") -> dict:
+    """Разложить JSON в плоскую карту {path: скаляр}. Путь: a.b, a[0].c."""
+    out: dict = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            p = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, (dict, list)):
+                out.update(_flatten(v, p))
+            else:
+                out[p] = v
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            p = f"{prefix}[{i}]"
+            if isinstance(v, (dict, list)):
+                out.update(_flatten(v, p))
+            else:
+                out[p] = v
+    else:
+        if prefix:
+            out[prefix] = obj
+    return out
+
+
+def _infer_type(v) -> str:
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, (int, float)):
+        return "number"
+    return "string"
+
+
+def _to_new_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+async def generate_path_rules(db: aiosqlite.Connection, msg: dict) -> list[dict]:
+    """
+    Сравнить raw и edited кадры, для каждого изменённого листа создать/
+    обновить правило set_path на сокете сообщения. Возвращает созданные правила.
+    """
+    socket = msg.get("socket")
+    if not socket:
+        raise ValueError("у сообщения не задан сокет")
+    raw = _flatten(json.loads(msg["raw_json"]))
+    edited = _flatten(json.loads(msg["edited_json"]))
+
+    created: list[dict] = []
+    for path, new_val in edited.items():
+        if path in raw and raw[path] == new_val:
+            continue  # не менялось
+        value_type = _infer_type(new_val)
+        new_value = _to_new_value(new_val)
+        # upsert: убираем прежнее set_path-правило с тем же сокетом и путём
+        await db.execute(
+            "DELETE FROM rules WHERE socket = ? AND rule_type = 'set_path' AND match_key = ?",
+            (socket, path),
+        )
+        cur = await db.execute(
+            """INSERT INTO rules (socket, rule_type, match_key, match_value,
+                                  new_value, value_type, enabled)
+               VALUES (?, 'set_path', ?, NULL, ?, ?, 1)""",
+            (socket, path, new_value, value_type),
+        )
+        r = await get_rule(db, cur.lastrowid)
+        if r:
+            created.append(r)
+    await db.commit()
+    return created
