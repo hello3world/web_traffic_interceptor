@@ -10,13 +10,8 @@ import aiosqlite
 
 DB_PATH = os.environ.get("DB_PATH", "/data/app.db")
 
-# Цели по умолчанию: (имя, url-подстрока, enabled, kind, method).
-# kind: 'ws' (WebSocket) | 'http'. method — только для http (NULL = любой).
-DEFAULT_SETTINGS = [
-    ("Chip WS", "/chip-ws", 1, "ws", None),
-    ("List WS", "/list-ws", 1, "ws", None),
-    ("WS", "/ws", 1, "ws", None),
-]
+# Целей по умолчанию нет: пользователь создаёт свои цели в UI («+ Новая цель»)
+# или через POST /api/settings. Инструмент не привязан к каким-либо сокетам.
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rules (
@@ -155,18 +150,12 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
 
 
 async def init_db() -> None:
-    """Создать схему и засеять настройки сокетов по умолчанию."""
+    """Создать схему и применить миграции. Цели не засеваются — их задаёт пользователь."""
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     conn = await get_db()
     try:
         await conn.executescript(SCHEMA)
         await _migrate(conn)
-        for socket, url_match, enabled, kind, method in DEFAULT_SETTINGS:
-            await conn.execute(
-                "INSERT OR IGNORE INTO settings (socket, url_match, enabled, kind, method) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (socket, url_match, enabled, kind, method),
-            )
         await conn.commit()
     finally:
         await conn.close()

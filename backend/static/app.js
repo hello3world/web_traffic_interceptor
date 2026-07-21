@@ -511,11 +511,11 @@ function addRuleForm(socket, kind = "ws") {
     </div>
     <div>
       <label class="block text-xs text-slate-500 mb-1" data-lbl>Ключ</label>
-      <input name="match" placeholder="temp" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
+      <input name="match" placeholder="status" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
     <div>
       <label class="block text-xs text-slate-500 mb-1">Новое значение</label>
-      <input name="new_value" placeholder="110" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
+      <input name="new_value" placeholder="online" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
     <div>
       <label class="block text-xs text-slate-500 mb-1">Тип значения</label>
@@ -533,7 +533,7 @@ function addRuleForm(socket, kind = "ws") {
   const lbl = form.querySelector("[data-lbl]");
   typeSel.addEventListener("change", () => {
     lbl.textContent = typeSel.value === "set_key" ? "Ключ" : "Искомое значение";
-    form.querySelector('[name="match"]').placeholder = typeSel.value === "set_key" ? "temp" : "online";
+    form.querySelector('[name="match"]').placeholder = typeSel.value === "set_key" ? "status" : "online";
   });
 
   form.addEventListener("submit", async (e) => {
@@ -581,7 +581,7 @@ const editor = {
   editingId: null,  // id, если редактируем сохранённое сообщение
 };
 
-// Разбор пути "chains[0].tempChip" → ["chains", 0, "tempChip"] (как в аддоне).
+// Разбор пути "items[0].value" → ["items", 0, "value"] (как в аддоне).
 function parsePath(path) {
   const tokens = [];
   const re = /([^.\[\]]+)|\[(\d+)\]/g;
