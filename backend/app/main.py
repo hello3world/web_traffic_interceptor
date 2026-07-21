@@ -16,6 +16,7 @@ from . import crud, database
 from .models import (
     RuleCreate,
     RuleUpdate,
+    SettingCreate,
     SettingUpdate,
     LogIn,
     MessageCreate,
@@ -68,7 +69,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="WebSocket Interceptor", lifespan=lifespan)
+app = FastAPI(title="WebTraffic Interceptor", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------
@@ -128,6 +129,19 @@ async def api_list_settings():
         await db.close()
 
 
+@app.post("/api/settings")
+async def api_create_setting(s: SettingCreate):
+    db = await database.get_db()
+    try:
+        existing = await crud.list_settings(db)
+        if any(x["socket"] == s.socket for x in existing):
+            raise HTTPException(
+                status_code=409, detail="target already exists")
+        return await crud.create_setting(db, s)
+    finally:
+        await db.close()
+
+
 @app.put("/api/settings/{socket}")
 async def api_update_setting(socket: str, patch: SettingUpdate):
     db = await database.get_db()
@@ -140,6 +154,18 @@ async def api_update_setting(socket: str, patch: SettingUpdate):
         await db.close()
 
 
+@app.delete("/api/settings/{socket}")
+async def api_delete_setting(socket: str):
+    db = await database.get_db()
+    try:
+        ok = await crud.delete_setting(db, socket)
+        if not ok:
+            raise HTTPException(status_code=404, detail="socket not found")
+        return {"ok": True}
+    finally:
+        await db.close()
+
+
 # --------------------------------------------------------------------------
 # LOGS API
 # --------------------------------------------------------------------------
@@ -148,10 +174,11 @@ async def api_list_logs(
     limit: int = Query(100, ge=1, le=1000),
     socket: str | None = None,
     changed_only: bool = False,
+    kind: str | None = None,
 ):
     db = await database.get_db()
     try:
-        return await crud.list_logs(db, limit, socket, changed_only)
+        return await crud.list_logs(db, limit, socket, changed_only, kind)
     finally:
         await db.close()
 
@@ -249,8 +276,10 @@ async def api_generate_rules(message_id: int):
 @app.get("/api/internal/rules")
 async def internal_rules():
     """
-    Компактная сводка для аддона: активные правила, сгруппированные по сокету
-    (set_keys / replace_values), плюс URL-подстроки из settings.
+    Сводка для аддона mitmproxy: по каждой цели — тип (ws/http),
+    URL-подстрока, метод (для http) и правила, разложенные по
+    направлениям request/response (set_keys / replace_values / set_paths).
+    WS-обработчик читает букет response (сервер→клиент).
     """
     db = await database.get_db()
     try:
@@ -259,32 +288,48 @@ async def internal_rules():
     finally:
         await db.close()
 
+    def _empty_dir():
+        return {"set_keys": {}, "replace_values": {}, "set_paths": {}}
+
+    def _new_bucket(url_match="", enabled=True, kind="ws", method=None):
+        return {
+            "url_match": url_match,
+            "enabled": enabled,
+            "kind": kind,
+            "method": method,
+            "request": _empty_dir(),
+            "response": _empty_dir(),
+        }
+
     grouped: dict[str, dict] = {}
     for s in settings:
-        grouped[s["socket"]] = {
-            "url_match": s["url_match"],
-            "enabled": bool(s["enabled"]),
-            "set_keys": {},
-            "replace_values": {},
-            "set_paths": {},
-        }
+        grouped[s["socket"]] = _new_bucket(
+            url_match=s["url_match"],
+            enabled=bool(s["enabled"]),
+            kind=s.get("kind") or "ws",
+            method=s.get("method"),
+        )
 
     for r in rules:
         if not r["enabled"]:
             continue
         socket = r["socket"]
-        bucket = grouped.setdefault(
-            socket,
-            {"url_match": "", "enabled": True, "set_keys": {},
-                "replace_values": {}, "set_paths": {}},
-        )
+        bucket = grouped.setdefault(socket, _new_bucket())
         casted = _cast_value(r["new_value"], r["value_type"])
-        if r["rule_type"] == "set_key" and r["match_key"]:
-            bucket["set_keys"][r["match_key"]] = casted
-        elif r["rule_type"] == "replace_value" and r["match_value"] is not None:
-            bucket["replace_values"][r["match_value"]] = casted
-        elif r["rule_type"] == "set_path" and r["match_key"]:
-            bucket["set_paths"][r["match_key"]] = casted
+        direction = r.get("direction") or "both"
+        dirs = []
+        if direction in ("request", "both"):
+            dirs.append("request")
+        if direction in ("response", "both"):
+            dirs.append("response")
+        for d in dirs:
+            slot = bucket[d]
+            if r["rule_type"] == "set_key" and r["match_key"]:
+                slot["set_keys"][r["match_key"]] = casted
+            elif r["rule_type"] == "replace_value" and r["match_value"] is not None:
+                slot["replace_values"][r["match_value"]] = casted
+            elif r["rule_type"] == "set_path" and r["match_key"]:
+                slot["set_paths"][r["match_key"]] = casted
 
     return grouped
 

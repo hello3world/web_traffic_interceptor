@@ -4,7 +4,10 @@ import json
 from typing import Optional
 import aiosqlite
 
-from .models import RuleCreate, RuleUpdate, LogIn, SettingUpdate, MessageCreate, MessageUpdate
+from .models import (
+    RuleCreate, RuleUpdate, LogIn, SettingCreate, SettingUpdate,
+    MessageCreate, MessageUpdate,
+)
 
 
 # --------------------------------------------------------------------------
@@ -25,8 +28,8 @@ async def get_rule(db: aiosqlite.Connection, rule_id: int) -> Optional[dict]:
 async def create_rule(db: aiosqlite.Connection, rule: RuleCreate) -> dict:
     cur = await db.execute(
         """INSERT INTO rules (socket, rule_type, match_key, match_value,
-                              new_value, value_type, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                              new_value, value_type, direction, enabled)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             rule.socket,
             rule.rule_type,
@@ -34,6 +37,7 @@ async def create_rule(db: aiosqlite.Connection, rule: RuleCreate) -> dict:
             rule.match_value,
             rule.new_value,
             rule.value_type,
+            rule.direction,
             int(rule.enabled),
         ),
     )
@@ -71,6 +75,26 @@ async def list_settings(db: aiosqlite.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def create_setting(db: aiosqlite.Connection, s: SettingCreate) -> dict:
+    await db.execute(
+        """INSERT INTO settings (socket, url_match, enabled, kind, method)
+           VALUES (?, ?, ?, ?, ?)""",
+        (s.socket, s.url_match, int(s.enabled), s.kind, s.method),
+    )
+    await db.commit()
+    cur = await db.execute("SELECT * FROM settings WHERE socket = ?", (s.socket,))
+    row = await cur.fetchone()
+    return dict(row)
+
+
+async def delete_setting(db: aiosqlite.Connection, socket: str) -> bool:
+    # Удаляем цель вместе с её правилами.
+    await db.execute("DELETE FROM rules WHERE socket = ?", (socket,))
+    cur = await db.execute("DELETE FROM settings WHERE socket = ?", (socket,))
+    await db.commit()
+    return cur.rowcount > 0
+
+
 async def update_setting(
     db: aiosqlite.Connection, socket: str, patch: SettingUpdate
 ) -> Optional[dict]:
@@ -94,10 +118,10 @@ async def update_setting(
 # --------------------------------------------------------------------------
 async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
     cur = await db.execute(
-        """INSERT INTO logs (socket, url, changed, before_json, after_json, event)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO logs (socket, url, changed, before_json, after_json, event, kind)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (log.socket, log.url, int(log.changed),
-         log.before_json, log.after_json, log.event),
+         log.before_json, log.after_json, log.event, log.kind),
     )
     await db.commit()
     row_cur = await db.execute("SELECT * FROM logs WHERE id = ?", (cur.lastrowid,))
@@ -110,6 +134,7 @@ async def list_logs(
     limit: int = 100,
     socket: Optional[str] = None,
     changed_only: bool = False,
+    kind: Optional[str] = None,
 ) -> list[dict]:
     query = "SELECT * FROM logs"
     conditions = []
@@ -117,6 +142,9 @@ async def list_logs(
     if socket:
         conditions.append("socket = ?")
         params.append(socket)
+    if kind:
+        conditions.append("kind = ?")
+        params.append(kind)
     if changed_only:
         conditions.append("changed = 1")
     if conditions:
@@ -152,9 +180,10 @@ async def get_message(db: aiosqlite.Connection, message_id: int) -> Optional[dic
 
 async def create_message(db: aiosqlite.Connection, msg: MessageCreate) -> dict:
     cur = await db.execute(
-        """INSERT INTO messages (name, socket, raw_json, edited_json)
-           VALUES (?, ?, ?, ?)""",
-        (msg.name, msg.socket, msg.raw_json, msg.edited_json),
+        """INSERT INTO messages (name, socket, raw_json, edited_json, kind, direction)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (msg.name, msg.socket, msg.raw_json,
+         msg.edited_json, msg.kind, msg.direction),
     )
     await db.commit()
     return await get_message(db, cur.lastrowid)
@@ -233,6 +262,7 @@ async def generate_path_rules(db: aiosqlite.Connection, msg: dict) -> list[dict]
     socket = msg.get("socket")
     if not socket:
         raise ValueError("у сообщения не задан сокет")
+    direction = msg.get("direction") or "both"
     raw = _flatten(json.loads(msg["raw_json"]))
     edited = _flatten(json.loads(msg["edited_json"]))
 
@@ -242,16 +272,17 @@ async def generate_path_rules(db: aiosqlite.Connection, msg: dict) -> list[dict]
             continue  # не менялось
         value_type = _infer_type(new_val)
         new_value = _to_new_value(new_val)
-        # upsert: убираем прежнее set_path-правило с тем же сокетом и путём
+        # upsert: убираем прежнее set_path-правило с тем же сокетом, путём и направлением
         await db.execute(
-            "DELETE FROM rules WHERE socket = ? AND rule_type = 'set_path' AND match_key = ?",
-            (socket, path),
+            "DELETE FROM rules WHERE socket = ? AND rule_type = 'set_path' "
+            "AND match_key = ? AND direction = ?",
+            (socket, path, direction),
         )
         cur = await db.execute(
             """INSERT INTO rules (socket, rule_type, match_key, match_value,
-                                  new_value, value_type, enabled)
-               VALUES (?, 'set_path', ?, NULL, ?, ?, 1)""",
-            (socket, path, new_value, value_type),
+                                  new_value, value_type, direction, enabled)
+               VALUES (?, 'set_path', ?, NULL, ?, ?, ?, 1)""",
+            (socket, path, new_value, value_type, direction),
         )
         r = await get_rule(db, cur.lastrowid)
         if r:

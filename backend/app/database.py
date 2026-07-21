@@ -10,11 +10,12 @@ import aiosqlite
 
 DB_PATH = os.environ.get("DB_PATH", "/data/app.db")
 
-# Сокеты по умолчанию и их URL-подстроки для определения соединения.
+# Цели по умолчанию: (имя, url-подстрока, enabled, kind, method).
+# kind: 'ws' (WebSocket) | 'http'. method — только для http (NULL = любой).
 DEFAULT_SETTINGS = [
-    ("Chip WS", "/chip-ws", 1),
-    ("List WS", "/list-ws", 1),
-    ("WS", "/ws", 1),
+    ("Chip WS", "/chip-ws", 1, "ws", None),
+    ("List WS", "/list-ws", 1, "ws", None),
+    ("WS", "/ws", 1, "ws", None),
 ]
 
 SCHEMA = """
@@ -27,6 +28,8 @@ CREATE TABLE IF NOT EXISTS rules (
     new_value   TEXT NOT NULL,
     value_type  TEXT NOT NULL DEFAULT 'string'
                 CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
+    direction   TEXT NOT NULL DEFAULT 'both'
+                CHECK (direction IN ('request', 'response', 'both')),
     enabled     INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -39,14 +42,17 @@ CREATE TABLE IF NOT EXISTS logs (
     changed     INTEGER NOT NULL DEFAULT 0,
     before_json TEXT,
     after_json  TEXT,
-    event       TEXT NOT NULL DEFAULT 'message'
+    event       TEXT NOT NULL DEFAULT 'message',
+    kind        TEXT NOT NULL DEFAULT 'ws'
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs (ts);
 
 CREATE TABLE IF NOT EXISTS settings (
     socket    TEXT PRIMARY KEY,
     url_match TEXT NOT NULL,
-    enabled   INTEGER NOT NULL DEFAULT 1
+    enabled   INTEGER NOT NULL DEFAULT 1,
+    kind      TEXT NOT NULL DEFAULT 'ws',
+    method    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -55,6 +61,8 @@ CREATE TABLE IF NOT EXISTS messages (
     socket      TEXT,
     raw_json    TEXT NOT NULL,
     edited_json TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'websocket',
+    direction   TEXT NOT NULL DEFAULT 'both',
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -78,6 +86,32 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     if "event" not in cols:
         await conn.execute(
             "ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'"
+        )
+    if "kind" not in cols:
+        await conn.execute(
+            "ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
+        )
+
+    # settings: kind / method для HTTP-целей
+    cur = await conn.execute("PRAGMA table_info(settings)")
+    scols = {row[1] for row in await cur.fetchall()}
+    if "kind" not in scols:
+        await conn.execute(
+            "ALTER TABLE settings ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
+        )
+    if "method" not in scols:
+        await conn.execute("ALTER TABLE settings ADD COLUMN method TEXT")
+
+    # messages: kind (websocket/http) + direction
+    cur = await conn.execute("PRAGMA table_info(messages)")
+    mcols = {row[1] for row in await cur.fetchall()}
+    if "kind" not in mcols:
+        await conn.execute(
+            "ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'"
+        )
+    if "direction" not in mcols:
+        await conn.execute(
+            "ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
         )
 
     # rules.rule_type — старый CHECK не знает 'set_path'. SQLite не умеет
@@ -110,6 +144,15 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
             """
         )
 
+    # rules.direction — направление применения (для HTTP).
+    # Добавляем ПОСЛЕ возможного пересоздания таблицы выше.
+    cur = await conn.execute("PRAGMA table_info(rules)")
+    rcols = {row[1] for row in await cur.fetchall()}
+    if "direction" not in rcols:
+        await conn.execute(
+            "ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
+        )
+
 
 async def init_db() -> None:
     """Создать схему и засеять настройки сокетов по умолчанию."""
@@ -118,11 +161,11 @@ async def init_db() -> None:
     try:
         await conn.executescript(SCHEMA)
         await _migrate(conn)
-        for socket, url_match, enabled in DEFAULT_SETTINGS:
+        for socket, url_match, enabled, kind, method in DEFAULT_SETTINGS:
             await conn.execute(
-                "INSERT OR IGNORE INTO settings (socket, url_match, enabled) "
-                "VALUES (?, ?, ?)",
-                (socket, url_match, enabled),
+                "INSERT OR IGNORE INTO settings (socket, url_match, enabled, kind, method) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (socket, url_match, enabled, kind, method),
             )
         await conn.commit()
     finally:

@@ -1,22 +1,44 @@
 /* WebSocket Interceptor — клиентская логика (vanilla JS). */
 
-const SOCKETS = ["WS", "List WS", "Chip WS"];
-const SOCKET_COLORS = {
-  "WS": "bg-sky-500/15 text-sky-300 border-sky-500/40",
-  "List WS": "bg-violet-500/15 text-violet-300 border-violet-500/40",
-  "Chip WS": "bg-amber-500/15 text-amber-300 border-amber-500/40",
+// Цвета бейджей по типу трафика.
+const KIND_BADGE = {
+  ws: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  http: "bg-orange-500/15 text-orange-300 border-orange-500/40",
 };
+const KIND_LABEL = { ws: "WS", http: "HTTP" };
+// Палитра для целей (по имени) — циклически.
+const NAME_PALETTE = [
+  "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  "bg-violet-500/15 text-violet-300 border-violet-500/40",
+  "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  "bg-pink-500/15 text-pink-300 border-pink-500/40",
+  "bg-teal-500/15 text-teal-300 border-teal-500/40",
+];
 
 const state = {
   logs: [],          // все полученные записи (ограничиваем лимитом)
   maxLogs: 500,
   paused: false,
-  filters: { socket: "", changedOnly: false, search: "" },
-  ruleSocket: SOCKETS[0],  // выбранный сокет во вкладке «Правила»
+  filters: { socket: "", changedOnly: false, search: "", kind: "" },
+  ruleSocket: "",    // выбранная цель во вкладке «Правила»
   rulesData: [],
   settingsMap: {},
   messagesData: [],
+  targets: [],       // список целей (объекты settings)
+  targetsByName: {}, // имя -> объект цели
 };
+
+// Цвет бейджа для имени цели (стабильно по индексу в списке).
+function nameBadge(name) {
+  const idx = state.targets.findIndex((t) => t.socket === name);
+  if (idx >= 0) return NAME_PALETTE[idx % NAME_PALETTE.length];
+  return "bg-slate-500/15 text-slate-300 border-slate-500/40";
+}
+function targetKind(name) {
+  const t = state.targetsByName[name];
+  return (t && t.kind) || "ws";
+}
 
 // ---------------------------------------------------------------------------
 // Утилиты
@@ -85,6 +107,7 @@ function setTab(name) {
 function logMatchesFilters(log) {
   const f = state.filters;
   if (f.socket && log.socket !== f.socket) return false;
+  if (f.kind && (log.kind || "ws") !== f.kind) return false;
   if (f.changedOnly && !log.changed) return false;
   if (f.search) {
     const hay = ((log.before_json || "") + (log.after_json || "") + log.socket + (log.url || "")).toLowerCase();
@@ -99,29 +122,37 @@ function renderLogs() {
   const visible = state.logs.filter(logMatchesFilters);
   $("#logEmpty").classList.toggle("hidden", visible.length > 0);
   for (const log of visible) list.appendChild(logCard(log));
-  if (!state.paused) window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  if (!state.paused) window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function appendLog(log) {
-  state.logs.push(log);
-  if (state.logs.length > state.maxLogs) state.logs.shift();
+  state.logs.unshift(log);
+  if (state.logs.length > state.maxLogs) state.logs.pop();
   if (state.paused) return;
   if (!logMatchesFilters(log)) return;
   $("#logEmpty").classList.add("hidden");
   const list = $("#logList");
-  list.appendChild(logCard(log));
-  window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  list.insertBefore(logCard(log), list.firstChild);
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function logCard(log) {
   if (log.event === "connect" || log.event === "disconnect") return connCard(log);
-  const badge = SOCKET_COLORS[log.socket] || "bg-slate-500/15 text-slate-300 border-slate-500/40";
+  const kind = log.kind || "ws";
+  const badge = nameBadge(log.socket);
+  const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
   const time = (log.ts || "").replace("T", " ").split(".")[0];
   const card = el("div", "bg-panel border border-edge rounded-lg overflow-hidden fade-in");
+
+  // Метка направления для HTTP (request/response).
+  const evtLabel = kind === "http"
+    ? (log.event === "request" ? " · запрос" : log.event === "response" ? " · ответ" : "")
+    : "";
 
   const head = el("div", "flex items-center gap-2 px-3 py-2 cursor-pointer select-none hover:bg-panel2");
   head.innerHTML = `
     <span class="text-xs text-slate-500 tabular-nums">${esc(time)}</span>
+    <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}${esc(evtLabel)}</span>
     <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
     ${log.changed
       ? '<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs">✎ изменено</span>'
@@ -131,8 +162,8 @@ function logCard(log) {
 
   const body = el("div", "hidden border-t border-edge");
   if (log.changed && log.after_json) {
-    body.appendChild(diffBlock("Было (backend)", log.before_json, "text-red-300"));
-    body.appendChild(diffBlock("Стало (клиент)", log.after_json, "text-emerald-300"));
+    body.appendChild(diffBlock("Было (исходное)", log.before_json, "text-red-300"));
+    body.appendChild(diffBlock("Стало (подменено)", log.after_json, "text-emerald-300"));
   } else {
     body.appendChild(diffBlock("Сообщение", log.before_json || log.after_json, "text-slate-300"));
   }
@@ -146,8 +177,8 @@ function logCard(log) {
 // Карточка события соединения (открытие/закрытие WS) — компактная строка.
 function connCard(log) {
   const isOpen = log.event === "connect";
-  const known = SOCKETS.includes(log.socket);
-  const badge = SOCKET_COLORS[log.socket] || "bg-slate-500/15 text-slate-300 border-slate-500/40";
+  const known = !!state.targetsByName[log.socket];
+  const badge = nameBadge(log.socket);
   const time = (log.ts || "").replace("T", " ").split(".")[0];
   const card = el("div", "bg-panel/50 border border-dashed border-edge rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 fade-in");
   card.innerHTML = `
@@ -211,17 +242,47 @@ function setWsStatus(connected) {
 // ---------------------------------------------------------------------------
 // ПРАВИЛА и НАСТРОЙКИ
 // ---------------------------------------------------------------------------
+// Загрузить цели (settings) и заполнить все выпадающие списки.
+async function loadTargets() {
+  try {
+    const targets = await api("/api/settings");
+    state.targets = targets;
+    state.targetsByName = Object.fromEntries(targets.map((t) => [t.socket, t]));
+    state.settingsMap = state.targetsByName;
+    if (!state.ruleSocket || !state.targetsByName[state.ruleSocket]) {
+      state.ruleSocket = targets.length ? targets[0].socket : "";
+    }
+    fillTargetSelects();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function targetOption(t) {
+  const tag = KIND_LABEL[t.kind || "ws"] || "WS";
+  return `<option value="${esc(t.socket)}">${esc(t.socket)} · ${tag}</option>`;
+}
+
+function fillTargetSelects() {
+  const opts = state.targets.map(targetOption).join("");
+  const flt = $("#fltSocket");
+  if (flt) { const v = flt.value; flt.innerHTML = '<option value="">Все цели</option>' + opts; flt.value = v; }
+  const rule = $("#ruleSocket");
+  if (rule) { rule.innerHTML = opts; rule.value = state.ruleSocket; }
+  const msg = $("#msgSocket");
+  if (msg) { const v = msg.value; msg.innerHTML = '<option value="">— цель —</option>' + opts; msg.value = v; }
+}
+
 async function loadRules() {
   const panel = $("#socketsPanel");
   panel.innerHTML = '<div class="text-slate-500 text-sm">Загрузка…</div>';
   try {
-    const [rules, settings, messages] = await Promise.all([
+    const [rules, messages] = await Promise.all([
       api("/api/rules"),
-      api("/api/settings"),
       api("/api/messages"),
     ]);
+    await loadTargets();
     state.rulesData = rules;
-    state.settingsMap = Object.fromEntries(settings.map((s) => [s.socket, s]));
     state.messagesData = messages;
     renderRulesForSocket();
   } catch (e) {
@@ -229,11 +290,17 @@ async function loadRules() {
   }
 }
 
-// Показать настройки и правила только выбранного сокета + список сообщений.
+// Показать настройки и правила только выбранной цели + список сообщений.
 function renderRulesForSocket() {
   const socket = state.ruleSocket;
   const panel = $("#socketsPanel");
   panel.innerHTML = "";
+  if (!socket) {
+    panel.appendChild(el("div", "text-slate-500 text-sm",
+      "Целей пока нет. Нажмите «+ Новая цель», чтобы добавить WebSocket или HTTP."));
+    $("#ruleMsgEditor").classList.add("hidden");
+    return;
+  }
   panel.appendChild(
     socketCard(
       socket,
@@ -242,7 +309,7 @@ function renderRulesForSocket() {
     )
   );
 
-  // Список сохранённых сообщений для этого сокета.
+  // Список сохранённых сообщений для этой цели.
   const sel = $("#ruleMsgSelect");
   const msgs = state.messagesData.filter((m) => m.socket === socket);
   sel.innerHTML =
@@ -294,34 +361,68 @@ async function ruleMsgGenerate() {
 }
 
 function socketCard(socket, setting, rules) {
-  const badge = SOCKET_COLORS[socket];
+  const kind = (setting && setting.kind) || "ws";
+  const badge = nameBadge(socket);
+  const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
   const card = el("div", "bg-panel border border-edge rounded-lg");
+
+  // Метод актуален только для HTTP.
+  const methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
+  const methodField = kind === "http"
+    ? `<label class="flex items-center gap-2 text-sm text-slate-400">Метод:
+         <select data-method="${esc(socket)}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
+           ${methods.map((mm) => `<option value="${mm}" ${(setting?.method || "") === mm ? "selected" : ""}>${mm || "любой"}</option>`).join("")}
+         </select></label>`
+    : "";
 
   // Заголовок + настройка URL
   const head = el("div", "flex flex-wrap items-center gap-3 px-4 py-3 border-b border-edge");
   head.innerHTML = `
+    <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
     <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
     <label class="flex items-center gap-2 text-sm text-slate-400">
       URL содержит:
       <input data-url="${esc(socket)}" value="${esc(setting?.url_match || "")}"
              class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
     </label>
+    ${methodField}
     <label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer">
       <input data-enabled="${esc(socket)}" type="checkbox" class="accent-emerald-500" ${setting?.enabled ? "checked" : ""} />
       активен
     </label>
-    <button data-savesetting="${esc(socket)}" class="ml-auto text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">Сохранить</button>`;
+    <div class="ml-auto flex items-center gap-2">
+      <button data-savesetting="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">Сохранить</button>
+      <button data-deltarget="${esc(socket)}" class="text-sm px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="Удалить цель вместе с правилами">✕</button>
+    </div>`;
   card.appendChild(head);
 
   head.querySelector(`[data-savesetting="${cssEsc(socket)}"]`).addEventListener("click", async () => {
     const url_match = head.querySelector(`[data-url="${cssEsc(socket)}"]`).value.trim();
     const enabled = head.querySelector(`[data-enabled="${cssEsc(socket)}"]`).checked;
+    const body = { url_match, enabled };
+    if (kind === "http") {
+      const ms = head.querySelector(`[data-method="${cssEsc(socket)}"]`);
+      body.method = ms && ms.value ? ms.value : null;
+    }
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, {
         method: "PUT",
-        body: JSON.stringify({ url_match, enabled }),
+        body: JSON.stringify(body),
       });
       toast(`Настройки «${socket}» сохранены`);
+      loadTargets();
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
+  head.querySelector(`[data-deltarget="${cssEsc(socket)}"]`).addEventListener("click", async () => {
+    if (!confirm(`Удалить цель «${socket}» вместе со всеми её правилами?`)) return;
+    try {
+      await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
+      state.ruleSocket = "";
+      toast(`Цель «${socket}» удалена`);
+      loadRules();
     } catch (e) {
       toast(e.message, "err");
     }
@@ -333,7 +434,7 @@ function socketCard(socket, setting, rules) {
   for (const r of rules) body.appendChild(ruleRow(r));
 
   // Форма добавления
-  body.appendChild(addRuleForm(socket));
+  body.appendChild(addRuleForm(socket, kind));
   card.appendChild(body);
   return card;
 }
@@ -352,8 +453,15 @@ function ruleRow(rule) {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   }
+  const dirLabels = { request: "запрос", response: "ответ", both: "запрос+ответ" };
+  const dir = rule.direction || "both";
+  const isHttp = targetKind(rule.socket) === "http";
+  const dirBadge = isHttp
+    ? `<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs">${esc(dirLabels[dir] || dir)}</span>`
+    : "";
   row.innerHTML = `
     <span class="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-300 text-xs">${tag}</span>
+    ${dirBadge}
     <span>${descr}</span>
     <span class="text-xs text-slate-500">(${esc(rule.value_type)})</span>
     <label class="flex items-center gap-1 ml-auto text-xs text-slate-400 cursor-pointer">
@@ -381,8 +489,18 @@ function ruleRow(rule) {
   return row;
 }
 
-function addRuleForm(socket) {
+function addRuleForm(socket, kind = "ws") {
   const form = el("form", "flex flex-wrap items-end gap-2 pt-3 mt-2 border-t border-edge");
+  const dirField = kind === "http"
+    ? `<div>
+         <label class="block text-xs text-slate-500 mb-1">Направление</label>
+         <select name="direction" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
+           <option value="both">запрос+ответ</option>
+           <option value="request">запрос</option>
+           <option value="response">ответ</option>
+         </select>
+       </div>`
+    : "";
   form.innerHTML = `
     <div>
       <label class="block text-xs text-slate-500 mb-1">Тип</label>
@@ -408,6 +526,7 @@ function addRuleForm(socket) {
         <option value="json">json</option>
       </select>
     </div>
+    ${dirField}
     <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">+ Добавить</button>`;
 
   const typeSel = form.querySelector('[name="rule_type"]');
@@ -429,6 +548,7 @@ function addRuleForm(socket) {
       match_value: ruleType === "replace_value" ? match : null,
       new_value: fd.get("new_value"),
       value_type: fd.get("value_type"),
+      direction: fd.get("direction") || "both",
       enabled: true,
     };
     if (!match || payload.new_value === "") {
@@ -616,6 +736,7 @@ function msgNew() {
   editor.editingId = null;
   $("#msgName").value = "";
   $("#msgSocket").value = "";
+  $("#msgDirection").value = "both";
   $("#msgRaw").value = "";
   $("#msgFields").innerHTML = "";
   $("#msgActions").classList.add("hidden");
@@ -633,11 +754,14 @@ async function saveMessage() {
     toast("Укажите название сообщения", "err");
     return null;
   }
+  const kind = socket && targetKind(socket) === "http" ? "http" : "websocket";
   const payload = {
     name,
     socket: socket || null,
     raw_json: JSON.stringify(editor.raw),
     edited_json: JSON.stringify(editor.current),
+    kind,
+    direction: $("#msgDirection").value || "both",
   };
   try {
     let saved;
@@ -668,7 +792,7 @@ async function genRulesForId(id) {
 
 async function genRulesFromEditor() {
   if (!$("#msgSocket").value) {
-    toast("Для генерации правил выберите сокет", "err");
+    toast("Для генерации правил выберите цель", "err");
     return;
   }
   const id = await saveMessage();
@@ -682,6 +806,7 @@ function loadMessageIntoEditor(m) {
   editor.rawFlat = flatten(editor.raw);
   $("#msgName").value = m.name;
   $("#msgSocket").value = m.socket || "";
+  $("#msgDirection").value = m.direction || "both";
   $("#msgRaw").value = prettyJSON(m.raw_json);
   renderFields();
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -689,11 +814,19 @@ function loadMessageIntoEditor(m) {
 
 function msgCard(m) {
   const card = el("div", "bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
-  const badge = SOCKET_COLORS[m.socket] || "bg-slate-600/20 text-slate-400 border-slate-600/40";
+  const badge = nameBadge(m.socket);
+  const mkind = m.kind === "http" ? "http" : "ws";
+  const kindCls = KIND_BADGE[mkind];
+  const dirLabels = { request: "запрос", response: "ответ", both: "запрос+ответ" };
+  const dirTag = mkind === "http"
+    ? `<span class="px-1.5 py-0.5 rounded border text-xs bg-orange-500/15 text-orange-300 border-orange-500/40">${esc(dirLabels[m.direction || "both"])}</span>`
+    : "";
   card.innerHTML = `
     <div class="flex items-center gap-2">
       <span class="font-medium text-slate-200 truncate">${esc(m.name)}</span>
-      <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || "— сокет —")}</span>
+      <span class="px-1.5 py-0.5 rounded border text-xs ${kindCls}">${esc(KIND_LABEL[mkind])}</span>
+      ${dirTag}
+      <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || "— цель —")}</span>
       <span class="ml-auto flex gap-1">
         <button data-load="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-sky-500 hover:text-sky-300 text-xs">Открыть</button>
         <button data-gen="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-emerald-500 hover:text-emerald-300 text-xs">⚙ Правила</button>
@@ -742,6 +875,7 @@ function init() {
   setTab("logs");
 
   $("#fltSocket").addEventListener("change", (e) => { state.filters.socket = e.target.value; renderLogs(); });
+  $("#fltKind").addEventListener("change", (e) => { state.filters.kind = e.target.value; renderLogs(); });
   $("#fltChanged").addEventListener("change", (e) => { state.filters.changedOnly = e.target.checked; renderLogs(); });
   $("#fltSearch").addEventListener("input", (e) => { state.filters.search = e.target.value; renderLogs(); });
 
@@ -771,8 +905,7 @@ function init() {
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
 
-  // Вкладка «Правила»: выбор сокета и подтягивание сообщений
-  $("#ruleSocket").value = state.ruleSocket;
+  // Вкладка «Правила»: выбор цели и подтягивание сообщений
   $("#ruleSocket").addEventListener("change", (e) => {
     state.ruleSocket = e.target.value;
     renderRulesForSocket();
@@ -787,6 +920,40 @@ function init() {
     $("#ruleMsgSelect").value = "";
   });
 
+  // Форма добавления цели
+  $("#btnNewTarget").addEventListener("click", () => {
+    $("#newTargetForm").classList.toggle("hidden");
+  });
+  $("#ntKind").addEventListener("change", (e) => {
+    $("#ntMethodWrap").classList.toggle("hidden", e.target.value !== "http");
+    $("#ntMethodWrap").classList.toggle("flex", e.target.value === "http");
+  });
+  $("#ntAdd").addEventListener("click", async () => {
+    const socket = $("#ntName").value.trim();
+    const url_match = $("#ntUrl").value.trim();
+    const kind = $("#ntKind").value;
+    const method = kind === "http" && $("#ntMethod").value ? $("#ntMethod").value : null;
+    if (!socket || !url_match) {
+      toast("Укажите имя и URL-подстроку цели", "err");
+      return;
+    }
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ socket, url_match, enabled: true, kind, method }),
+      });
+      $("#ntName").value = "";
+      $("#ntUrl").value = "";
+      $("#newTargetForm").classList.add("hidden");
+      state.ruleSocket = socket;
+      toast(`Цель «${socket}» создана`);
+      loadRules();
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
+  loadTargets();
   loadInitialLogs();
   connectWS();
 }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WebSocket Interceptor</title>
+  <title>WebTraffic Interceptor</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
   <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png" />
@@ -38,11 +38,14 @@
   <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
     <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
       <div class="flex items-center gap-2.5">
-        <img src="/static/icon.png" alt="WebSocket Interceptor"
+        <img src="/static/icon.png" alt="WebTraffic Interceptor"
              class="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.4)]" />
-        <h1 class="text-lg font-bold tracking-tight leading-none">
-          <span class="text-white">WebSocket</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
-        </h1>
+        <div class="leading-none">
+          <h1 class="text-lg font-bold tracking-tight leading-none">
+            <span class="text-white">WebTraffic</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
+          </h1>
+          <div class="text-[11px] text-slate-500 mt-1">аддон для mitmproxy</div>
+        </div>
       </div>
       <nav class="flex gap-1 ml-4">
         <button data-tab="logs" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Логи</button>
@@ -61,10 +64,12 @@
     <section id="tab-logs">
       <div class="flex flex-wrap items-center gap-2 mb-4">
         <select id="fltSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
-          <option value="">Все сокеты</option>
-          <option value="WS">WS</option>
-          <option value="List WS">List WS</option>
-          <option value="Chip WS">Chip WS</option>
+          <option value="">Все цели</option>
+        </select>
+        <select id="fltKind" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
+          <option value="">Все типы</option>
+          <option value="ws">WebSocket</option>
+          <option value="http">HTTP</option>
         </select>
         <label class="flex items-center gap-2 text-sm bg-panel border border-edge rounded-md px-3 py-1.5 cursor-pointer">
           <input id="fltChanged" type="checkbox" class="accent-emerald-500" />
@@ -80,8 +85,8 @@
       <div id="logEmpty" class="text-center text-slate-500 py-20">
         <div class="text-4xl mb-2">🕸️</div>
         Пока нет трафика.<br />
-        Направьте браузер через прокси <code class="text-slate-400">127.0.0.1:8887</code> — как только откроется WebSocket,<br />
-        здесь появятся события соединений (🔌) и перехваченные сообщения.
+        Направьте браузер через прокси <code class="text-slate-400">127.0.0.1:8887</code> — как только пойдёт трафик,<br />
+        здесь появятся WebSocket-соединения (🔌), WS-кадры и HTTP-запросы/ответы по вашим целям.
       </div>
     </section>
 
@@ -89,12 +94,8 @@
     <section id="tab-rules" class="hidden">
       <div class="flex flex-wrap items-center gap-3 mb-4">
         <label class="flex items-center gap-2 text-sm text-slate-400">
-          Сокет:
-          <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200">
-            <option value="WS">WS</option>
-            <option value="List WS">List WS</option>
-            <option value="Chip WS">Chip WS</option>
-          </select>
+          Цель:
+          <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200"></select>
         </label>
         <label class="flex items-center gap-2 text-sm text-slate-400">
           Подтянуть сообщение:
@@ -102,6 +103,36 @@
             <option value="">— сохранённое сообщение —</option>
           </select>
         </label>
+        <button id="btnNewTarget" class="ml-auto text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">+ Новая цель</button>
+      </div>
+
+      <!-- Форма добавления цели -->
+      <div id="newTargetForm" class="hidden bg-panel border border-edge rounded-lg p-4 mb-4">
+        <div class="flex flex-wrap items-end gap-3">
+          <label class="flex flex-col gap-1 text-xs text-slate-400">Имя
+            <input id="ntName" placeholder="напр. Chip API" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">Тип
+            <select id="ntKind" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
+              <option value="ws">WebSocket</option>
+              <option value="http">HTTP</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">URL содержит
+            <input id="ntUrl" placeholder="/api/chip" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-44 text-slate-200" />
+          </label>
+          <label id="ntMethodWrap" class="hidden flex-col gap-1 text-xs text-slate-400">Метод (HTTP)
+            <select id="ntMethod" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
+              <option value="">любой</option>
+              <option>GET</option>
+              <option>POST</option>
+              <option>PUT</option>
+              <option>PATCH</option>
+              <option>DELETE</option>
+            </select>
+          </label>
+          <button id="ntAdd" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">Создать цель</button>
+        </div>
       </div>
 
       <!-- Редактор полей подтянутого сообщения -->
@@ -131,10 +162,12 @@
             <input id="msgName" placeholder="Название (напр. Перегрев M60s+)"
                    class="flex-1 min-w-[160px] bg-panel2 border border-edge rounded px-3 py-1.5 text-sm text-slate-200" />
             <select id="msgSocket" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm">
-              <option value="">— сокет —</option>
-              <option value="WS">WS</option>
-              <option value="List WS">List WS</option>
-              <option value="Chip WS">Chip WS</option>
+              <option value="">— цель —</option>
+            </select>
+            <select id="msgDirection" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" title="Направление правил">
+              <option value="both">запрос+ответ</option>
+              <option value="request">запрос</option>
+              <option value="response">ответ</option>
             </select>
           </div>
           <textarea id="msgRaw" rows="7" placeholder="Вставьте сюда сырой JSON-кадр из лога…"
