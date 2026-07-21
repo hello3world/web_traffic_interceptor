@@ -87,6 +87,38 @@
 
     <!-- ======================= ПРАВИЛА ======================= -->
     <section id="tab-rules" class="hidden">
+      <div class="flex flex-wrap items-center gap-3 mb-4">
+        <label class="flex items-center gap-2 text-sm text-slate-400">
+          Сокет:
+          <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200">
+            <option value="WS">WS</option>
+            <option value="List WS">List WS</option>
+            <option value="Chip WS">Chip WS</option>
+          </select>
+        </label>
+        <label class="flex items-center gap-2 text-sm text-slate-400">
+          Подтянуть сообщение:
+          <select id="ruleMsgSelect" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200 min-w-[220px]">
+            <option value="">— сохранённое сообщение —</option>
+          </select>
+        </label>
+      </div>
+
+      <!-- Редактор полей подтянутого сообщения -->
+      <div id="ruleMsgEditor" class="hidden bg-panel border border-edge rounded-lg p-4 space-y-3 mb-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm text-slate-400">Сообщение:</span>
+          <span id="ruleMsgTitle" class="text-sm font-medium text-slate-200"></span>
+          <span class="text-xs text-slate-500">— отредактируйте поля и создайте правила <b>set_path</b></span>
+          <button id="ruleMsgClose" class="ml-auto text-slate-500 hover:text-slate-300 text-sm">✕</button>
+        </div>
+        <div id="ruleMsgFields" class="space-y-1 max-h-[380px] overflow-auto"></div>
+        <div class="flex flex-wrap gap-2 pt-3 border-t border-edge items-center">
+          <button id="ruleMsgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">⚙ Создать правила из изменений</button>
+          <span id="ruleMsgCount" class="text-xs text-slate-400 ml-auto"></span>
+        </div>
+      </div>
+
       <div id="socketsPanel" class="grid gap-4"></div>
     </section>
 

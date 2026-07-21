@@ -12,6 +12,10 @@ const state = {
   maxLogs: 500,
   paused: false,
   filters: { socket: "", changedOnly: false, search: "" },
+  ruleSocket: SOCKETS[0],  // выбранный сокет во вкладке «Правила»
+  rulesData: [],
+  settingsMap: {},
+  messagesData: [],
 };
 
 // ---------------------------------------------------------------------------
@@ -211,14 +215,81 @@ async function loadRules() {
   const panel = $("#socketsPanel");
   panel.innerHTML = '<div class="text-slate-500 text-sm">Загрузка…</div>';
   try {
-    const [rules, settings] = await Promise.all([api("/api/rules"), api("/api/settings")]);
-    const settingsMap = Object.fromEntries(settings.map((s) => [s.socket, s]));
-    panel.innerHTML = "";
-    for (const socket of SOCKETS) {
-      panel.appendChild(socketCard(socket, settingsMap[socket], rules.filter((r) => r.socket === socket)));
-    }
+    const [rules, settings, messages] = await Promise.all([
+      api("/api/rules"),
+      api("/api/settings"),
+      api("/api/messages"),
+    ]);
+    state.rulesData = rules;
+    state.settingsMap = Object.fromEntries(settings.map((s) => [s.socket, s]));
+    state.messagesData = messages;
+    renderRulesForSocket();
   } catch (e) {
     panel.innerHTML = `<div class="text-red-400 text-sm">Ошибка загрузки: ${esc(e.message)}</div>`;
+  }
+}
+
+// Показать настройки и правила только выбранного сокета + список сообщений.
+function renderRulesForSocket() {
+  const socket = state.ruleSocket;
+  const panel = $("#socketsPanel");
+  panel.innerHTML = "";
+  panel.appendChild(
+    socketCard(
+      socket,
+      state.settingsMap[socket],
+      state.rulesData.filter((r) => r.socket === socket)
+    )
+  );
+
+  // Список сохранённых сообщений для этого сокета.
+  const sel = $("#ruleMsgSelect");
+  const msgs = state.messagesData.filter((m) => m.socket === socket);
+  sel.innerHTML =
+    '<option value="">— сохранённое сообщение —</option>' +
+    msgs.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("");
+  sel.value = "";
+  $("#ruleMsgEditor").classList.add("hidden");
+}
+
+// --- Редактор полей подтянутого сообщения во вкладке «Правила» ---
+const ruleEditor = { msg: null, raw: null, current: null, rawFlat: null };
+
+function loadRuleMessage(id) {
+  const m = state.messagesData.find((x) => String(x.id) === String(id));
+  if (!m) {
+    $("#ruleMsgEditor").classList.add("hidden");
+    return;
+  }
+  try {
+    ruleEditor.msg = m;
+    ruleEditor.raw = JSON.parse(m.raw_json);
+    ruleEditor.current = JSON.parse(m.edited_json);
+    ruleEditor.rawFlat = flatten(ruleEditor.raw);
+  } catch (e) {
+    toast("Не удалось разобрать сообщение: " + e.message, "err");
+    return;
+  }
+  $("#ruleMsgTitle").textContent = m.name;
+  renderFieldsInto(ruleEditor, $("#ruleMsgFields"), $("#ruleMsgCount"));
+  $("#ruleMsgEditor").classList.remove("hidden");
+}
+
+async function ruleMsgGenerate() {
+  const m = ruleEditor.msg;
+  if (!m) return;
+  try {
+    // Сохраняем отредактированные поля обратно в сообщение, затем генерим правила.
+    await api(`/api/messages/${m.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ edited_json: JSON.stringify(ruleEditor.current) }),
+    });
+    const res = await api(`/api/messages/${m.id}/generate-rules`, { method: "POST" });
+    if (res.created > 0) toast(`Создано/обновлено правил: ${res.created}`);
+    else toast("Изменений не найдено — правила не созданы", "info");
+    loadRules();  // обновить список правил выбранного сокета
+  } catch (e) {
+    toast(e.message, "err");
   }
 }
 
@@ -435,40 +506,44 @@ function inferType(v) {
   return "string";
 }
 
-function updateChangedCount() {
-  const rawFlat = editor.rawFlat || {};
-  const curFlat = flatten(editor.current);
+// Общий редактор полей: работает над любым объектом-редактором
+// { current, rawFlat } — используется во вкладках «Сообщения» и «Правила».
+function countChanged(ed) {
+  const rawFlat = ed.rawFlat || {};
+  const curFlat = flatten(ed.current);
   let n = 0;
   for (const p of Object.keys(curFlat)) {
     if (String(rawFlat[p]) !== String(curFlat[p])) n++;
   }
-  $("#msgChangedCount").textContent = n ? `изменено полей: ${n}` : "нет изменений";
+  return n;
 }
 
-function applyFieldEdit(path, type, rawStr, input) {
+function setCountLabel(ed, countEl) {
+  if (!countEl) return;
+  const n = countChanged(ed);
+  countEl.textContent = n ? `изменено полей: ${n}` : "нет изменений";
+}
+
+function applyFieldEdit(ed, path, type, rawStr, input, countEl) {
   let value;
   if (type === "boolean") value = rawStr === "true";
   else if (type === "number") {
     const n = Number(rawStr);
     value = rawStr.trim() !== "" && !Number.isNaN(n) ? n : rawStr;
   } else value = rawStr;
-  setByPath(editor.current, path, value);
-  const changed = String((editor.rawFlat || {})[path]) !== String(value);
+  setByPath(ed.current, path, value);
+  const changed = String((ed.rawFlat || {})[path]) !== String(value);
   input.classList.toggle("border-emerald-500", changed);
   input.classList.toggle("text-emerald-300", changed);
   input.classList.toggle("border-edge", !changed);
-  updateChangedCount();
+  setCountLabel(ed, countEl);
 }
 
-function renderFields() {
-  const container = $("#msgFields");
+function renderFieldsInto(ed, container, countEl) {
   container.innerHTML = "";
-  if (!editor.current) {
-    $("#msgActions").classList.add("hidden");
-    return;
-  }
-  const rawFlat = editor.rawFlat || {};
-  const curFlat = flatten(editor.current);
+  if (!ed.current) return;
+  const rawFlat = ed.rawFlat || {};
+  const curFlat = flatten(ed.current);
   const paths = Object.keys(curFlat);
   if (!paths.length) {
     container.appendChild(el("div", "text-slate-500 text-sm", "В сообщении нет полей."));
@@ -498,13 +573,22 @@ function renderFields() {
       );
       input.value = val === null ? "null" : String(val);
     }
-    input.addEventListener("input", () => applyFieldEdit(path, type, input.value, input));
-    input.addEventListener("change", () => applyFieldEdit(path, type, input.value, input));
+    input.addEventListener("input", () => applyFieldEdit(ed, path, type, input.value, input, countEl));
+    input.addEventListener("change", () => applyFieldEdit(ed, path, type, input.value, input, countEl));
     row.appendChild(input);
     container.appendChild(row);
   }
+  setCountLabel(ed, countEl);
+}
+
+// Тонкая обёртка для вкладки «Сообщения».
+function renderFields() {
+  if (!editor.current) {
+    $("#msgActions").classList.add("hidden");
+    return;
+  }
+  renderFieldsInto(editor, $("#msgFields"), $("#msgChangedCount"));
   $("#msgActions").classList.remove("hidden");
-  updateChangedCount();
 }
 
 function msgParse() {
@@ -686,6 +770,22 @@ function init() {
   $("#msgNew").addEventListener("click", msgNew);
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
+
+  // Вкладка «Правила»: выбор сокета и подтягивание сообщений
+  $("#ruleSocket").value = state.ruleSocket;
+  $("#ruleSocket").addEventListener("change", (e) => {
+    state.ruleSocket = e.target.value;
+    renderRulesForSocket();
+  });
+  $("#ruleMsgSelect").addEventListener("change", (e) => {
+    if (e.target.value) loadRuleMessage(e.target.value);
+    else $("#ruleMsgEditor").classList.add("hidden");
+  });
+  $("#ruleMsgGen").addEventListener("click", ruleMsgGenerate);
+  $("#ruleMsgClose").addEventListener("click", () => {
+    $("#ruleMsgEditor").classList.add("hidden");
+    $("#ruleMsgSelect").value = "";
+  });
 
   loadInitialLogs();
   connectWS();
