@@ -133,7 +133,6 @@ function appendLog(log) {
   $("#logEmpty").classList.add("hidden");
   const list = $("#logList");
   list.insertBefore(logCard(log), list.firstChild);
-  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function logCard(log) {
