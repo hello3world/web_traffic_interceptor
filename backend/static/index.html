@@ -44,17 +44,21 @@
           <h1 class="text-lg font-bold tracking-tight leading-none">
             <span class="text-white">WebTraffic</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
           </h1>
-          <div class="text-[11px] text-slate-500 mt-1">аддон для mitmproxy</div>
+          <div class="text-[11px] text-slate-500 mt-1" data-i18n="header.subtitle">аддон для mitmproxy</div>
         </div>
       </div>
       <nav class="flex gap-1 ml-4">
-        <button data-tab="logs" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Логи</button>
-        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Правила</button>
-        <button data-tab="messages" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium">Сообщения</button>
+        <button data-tab="logs" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.logs">Логи</button>
+        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules">Правила</button>
+        <button data-tab="messages" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates">Шаблоны</button>
       </nav>
-      <div class="ml-auto flex items-center gap-2 text-sm">
-        <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
-        <span id="wsStatus" class="text-slate-400">подключение…</span>
+      <div class="ml-auto flex items-center gap-3 text-sm">
+        <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300"
+                data-i18n-title="lang.toggleTitle" title="Сменить язык (RU/EN)">🌐 RU</button>
+        <div class="flex items-center gap-2">
+          <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="wsStatus" class="text-slate-400" data-i18n="status.connecting">подключение…</span>
+        </div>
       </div>
     </div>
   </header>
@@ -64,29 +68,31 @@
     <section id="tab-logs">
       <div class="flex flex-wrap items-center gap-2 mb-4">
         <select id="fltSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
-          <option value="">Все цели</option>
+          <option value="" data-i18n="logs.allTargets">Все цели</option>
         </select>
         <select id="fltKind" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
-          <option value="">Все типы</option>
+          <option value="" data-i18n="logs.allTypes">Все типы</option>
           <option value="ws">WebSocket</option>
           <option value="http">HTTP</option>
         </select>
         <label class="flex items-center gap-2 text-sm bg-panel border border-edge rounded-md px-3 py-1.5 cursor-pointer">
           <input id="fltChanged" type="checkbox" class="accent-emerald-500" />
-          Только изменённые
+          <span data-i18n="logs.changedOnly">Только изменённые</span>
         </label>
-        <input id="fltSearch" type="text" placeholder="Поиск по тексту…"
+        <input id="fltSearch" type="text" data-i18n-ph="logs.searchPh" placeholder="Поиск по тексту…"
                class="flex-1 min-w-[160px] bg-panel border border-edge rounded-md px-3 py-1.5 text-sm" />
-        <button id="btnPause" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-slate-500">⏸ Пауза</button>
-        <button id="btnClear" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">🗑 Очистить</button>
+        <button id="btnPause" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-slate-500" data-i18n="logs.pause">⏸ Пауза</button>
+        <button id="btnClear" class="px-3 py-1.5 rounded-md text-sm bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" data-i18n="logs.clear">🗑 Очистить</button>
       </div>
 
       <div id="logList" class="space-y-2"></div>
       <div id="logEmpty" class="text-center text-slate-500 py-20">
         <div class="text-4xl mb-2">🕸️</div>
-        Пока нет трафика.<br />
-        Направьте браузер через прокси <code class="text-slate-400">127.0.0.1:8887</code> — как только пойдёт трафик,<br />
-        здесь появятся WebSocket-соединения (🔌), WS-кадры и HTTP-запросы/ответы по вашим целям.
+        <span data-i18n="logs.emptyTitle">Пока нет трафика.</span><br />
+        <span data-i18n="logs.emptyHint1">Направьте браузер через прокси</span>
+        <code class="text-slate-400">127.0.0.1:8887</code>
+        <span data-i18n="logs.emptyHint2">— как только пойдёт трафик,</span><br />
+        <span data-i18n="logs.emptyHint3">здесь появятся WebSocket-соединения (🔌), WS-кадры и HTTP-запросы/ответы по вашим целям.</span>
       </div>
     </section>
 
@@ -94,36 +100,36 @@
     <section id="tab-rules" class="hidden">
       <div class="flex flex-wrap items-center gap-3 mb-4">
         <label class="flex items-center gap-2 text-sm text-slate-400">
-          Цель:
+          <span data-i18n="rules.target">Цель:</span>
           <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200"></select>
         </label>
         <label class="flex items-center gap-2 text-sm text-slate-400">
-          Подтянуть сообщение:
+          <span data-i18n="rules.pullTemplate">Подтянуть шаблон:</span>
           <select id="ruleMsgSelect" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200 min-w-[220px]">
-            <option value="">— сохранённое сообщение —</option>
+            <option value="" data-i18n="rules.savedTemplateOpt">— сохранённый шаблон —</option>
           </select>
         </label>
-        <button id="btnNewTarget" class="ml-auto text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">+ Новая цель</button>
+        <button id="btnNewTarget" class="ml-auto text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="rules.newTarget">+ Новая цель</button>
       </div>
 
       <!-- Форма добавления цели -->
       <div id="newTargetForm" class="hidden bg-panel border border-edge rounded-lg p-4 mb-4">
         <div class="flex flex-wrap items-end gap-3">
-          <label class="flex flex-col gap-1 text-xs text-slate-400">Имя
-            <input id="ntName" placeholder="напр. Settings API" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
+          <label class="flex flex-col gap-1 text-xs text-slate-400"><span data-i18n="rules.name">Имя</span>
+            <input id="ntName" data-i18n-ph="rules.namePh" placeholder="напр. Settings API" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
           </label>
-          <label class="flex flex-col gap-1 text-xs text-slate-400">Тип
+          <label class="flex flex-col gap-1 text-xs text-slate-400"><span data-i18n="rules.type">Тип</span>
             <select id="ntKind" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
               <option value="ws">WebSocket</option>
               <option value="http">HTTP</option>
             </select>
           </label>
-          <label class="flex flex-col gap-1 text-xs text-slate-400">URL содержит
+          <label class="flex flex-col gap-1 text-xs text-slate-400"><span data-i18n="rules.urlContains">URL содержит</span>
             <input id="ntUrl" placeholder="/api/v1/settings" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-44 text-slate-200" />
           </label>
-          <label id="ntMethodWrap" class="hidden flex-col gap-1 text-xs text-slate-400">Метод (HTTP)
+          <label id="ntMethodWrap" class="hidden flex-col gap-1 text-xs text-slate-400"><span data-i18n="rules.methodHttp">Метод (HTTP)</span>
             <select id="ntMethod" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
-              <option value="">любой</option>
+              <option value="" data-i18n="rules.any">любой</option>
               <option>GET</option>
               <option>POST</option>
               <option>PUT</option>
@@ -131,21 +137,21 @@
               <option>DELETE</option>
             </select>
           </label>
-          <button id="ntAdd" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">Создать цель</button>
+          <button id="ntAdd" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="rules.createTarget">Создать цель</button>
         </div>
       </div>
 
-      <!-- Редактор полей подтянутого сообщения -->
+      <!-- Редактор полей подтянутого шаблона -->
       <div id="ruleMsgEditor" class="hidden bg-panel border border-edge rounded-lg p-4 space-y-3 mb-4">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-sm text-slate-400">Сообщение:</span>
+          <span class="text-sm text-slate-400" data-i18n="rules.templateLabel">Шаблон:</span>
           <span id="ruleMsgTitle" class="text-sm font-medium text-slate-200"></span>
-          <span class="text-xs text-slate-500">— отредактируйте поля и создайте правила <b>set_path</b></span>
+          <span class="text-xs text-slate-500" data-i18n="rules.editHint">— поля шаблона; отредактируйте при необходимости и создайте правила set_path</span>
           <button id="ruleMsgClose" class="ml-auto text-slate-500 hover:text-slate-300 text-sm">✕</button>
         </div>
         <div id="ruleMsgFields" class="space-y-1 max-h-[380px] overflow-auto"></div>
         <div class="flex flex-wrap gap-2 pt-3 border-t border-edge items-center">
-          <button id="ruleMsgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">⚙ Создать правила из изменений</button>
+          <button id="ruleMsgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="rules.genFromTemplate">⚙ Создать правила из шаблона</button>
           <span id="ruleMsgCount" class="text-xs text-slate-400 ml-auto"></span>
         </div>
       </div>
@@ -153,40 +159,40 @@
       <div id="socketsPanel" class="grid gap-4"></div>
     </section>
 
-    <!-- ======================= СООБЩЕНИЯ ======================= -->
+    <!-- ======================= ШАБЛОНЫ ======================= -->
     <section id="tab-messages" class="hidden">
       <div class="grid lg:grid-cols-2 gap-4">
         <!-- Редактор: вставка + разбор на поля -->
         <div class="bg-panel border border-edge rounded-lg p-4 space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <input id="msgName" placeholder="Название (напр. Тестовый кадр)"
+            <input id="msgName" data-i18n-ph="tpl.namePh" placeholder="Название (напр. Тестовый кадр)"
                    class="flex-1 min-w-[160px] bg-panel2 border border-edge rounded px-3 py-1.5 text-sm text-slate-200" />
             <select id="msgSocket" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm">
-              <option value="">— цель —</option>
+              <option value="" data-i18n="tpl.targetOpt">— цель —</option>
             </select>
-            <select id="msgDirection" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" title="Направление правил">
-              <option value="both">запрос+ответ</option>
-              <option value="request">запрос</option>
-              <option value="response">ответ</option>
+            <select id="msgDirection" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" data-i18n-title="tpl.dirTitle" title="Направление правил">
+              <option value="both" data-i18n="dir.both">запрос+ответ</option>
+              <option value="request" data-i18n="dir.request">запрос</option>
+              <option value="response" data-i18n="dir.response">ответ</option>
             </select>
           </div>
-          <textarea id="msgRaw" rows="7" placeholder="Вставьте сюда сырой JSON-кадр из лога…"
+          <textarea id="msgRaw" rows="7" data-i18n-ph="tpl.rawPh" placeholder="Вставьте сюда сырой JSON-кадр из лога…"
                     class="w-full bg-panel2 border border-edge rounded px-3 py-2 text-xs font-mono text-slate-200"></textarea>
           <div class="flex flex-wrap gap-2">
-            <button id="msgParse" class="px-3 py-1.5 rounded bg-sky-600/80 hover:bg-sky-600 text-white text-sm">Разложить на поля</button>
-            <button id="msgNew" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-slate-500 text-sm">Очистить</button>
+            <button id="msgParse" class="px-3 py-1.5 rounded bg-sky-600/80 hover:bg-sky-600 text-white text-sm" data-i18n="tpl.parse">Разложить на поля</button>
+            <button id="msgNew" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-slate-500 text-sm" data-i18n="tpl.clear">Очистить</button>
           </div>
           <div id="msgFields" class="space-y-1 max-h-[430px] overflow-auto"></div>
           <div id="msgActions" class="hidden flex-wrap gap-2 pt-3 border-t border-edge items-center">
-            <button id="msgSave" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 text-sm">💾 Сохранить</button>
-            <button id="msgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">⚙ Сохранить и создать правила</button>
+            <button id="msgSave" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 text-sm" data-i18n="tpl.save">💾 Сохранить</button>
+            <button id="msgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="tpl.saveGen">⚙ Сохранить и создать правила</button>
             <span id="msgChangedCount" class="text-xs text-slate-400 ml-auto"></span>
           </div>
         </div>
 
-        <!-- Список сохранённых сообщений -->
+        <!-- Список сохранённых шаблонов -->
         <div class="bg-panel border border-edge rounded-lg p-4">
-          <div class="text-sm text-slate-400 mb-3">Сохранённые сообщения</div>
+          <div class="text-sm text-slate-400 mb-3" data-i18n="tpl.savedList">Сохранённые шаблоны</div>
           <div id="msgList" class="space-y-2"></div>
         </div>
       </div>
@@ -196,6 +202,7 @@
   <!-- Тосты -->
   <div id="toasts" class="fixed bottom-4 right-4 z-50 space-y-2"></div>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

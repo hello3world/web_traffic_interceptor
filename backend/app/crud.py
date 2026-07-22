@@ -254,10 +254,15 @@ def _to_new_value(v) -> str:
     return str(v)
 
 
-async def generate_path_rules(db: aiosqlite.Connection, msg: dict) -> list[dict]:
+async def generate_path_rules(
+    db: aiosqlite.Connection, msg: dict, all_fields: bool = False
+) -> list[dict]:
     """
-    Сравнить raw и edited кадры, для каждого изменённого листа создать/
-    обновить правило set_path на сокете сообщения. Возвращает созданные правила.
+    Создать/обновить правила set_path по шаблону.
+
+    По умолчанию (all_fields=False) правила создаются только для изменённых
+    полей (raw ≠ edited). При all_fields=True правило создаётся для каждого
+    листа шаблона (шаблон целиком становится подменой). Возвращает созданные правила.
     """
     socket = msg.get("socket")
     if not socket:
@@ -268,8 +273,8 @@ async def generate_path_rules(db: aiosqlite.Connection, msg: dict) -> list[dict]
 
     created: list[dict] = []
     for path, new_val in edited.items():
-        if path in raw and raw[path] == new_val:
-            continue  # не менялось
+        if not all_fields and path in raw and raw[path] == new_val:
+            continue  # не менялось (режим «только изменённые»)
         value_type = _infer_type(new_val)
         new_value = _to_new_value(new_val)
         # upsert: убираем прежнее set_path-правило с тем же сокетом, путём и направлением

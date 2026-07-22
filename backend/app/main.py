@@ -72,6 +72,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="WebTraffic Interceptor", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def no_cache_static(request, call_next):
+    """Отключаем кэш для UI и статики, чтобы после пересборки
+    браузер всегда подтягивал свежие index.html / app.js / i18n.js."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 # --------------------------------------------------------------------------
 # RULES API
 # --------------------------------------------------------------------------
@@ -251,15 +264,19 @@ async def api_delete_message(message_id: int):
 
 
 @app.post("/api/messages/{message_id}/generate-rules")
-async def api_generate_rules(message_id: int):
-    """Создать правила set_path из разницы raw ↔ edited сохранённого сообщения."""
+async def api_generate_rules(message_id: int, all: bool = False):
+    """Создать правила set_path по шаблону.
+
+    all=false — только изменённые поля (raw ≠ edited);
+    all=true — все листья шаблона (шаблон целиком становится подменой).
+    """
     db = await database.get_db()
     try:
         msg = await crud.get_message(db, message_id)
         if msg is None:
             raise HTTPException(status_code=404, detail="message not found")
         try:
-            created = await crud.generate_path_rules(db, msg)
+            created = await crud.generate_path_rules(db, msg, all_fields=all)
         except json.JSONDecodeError:
             raise HTTPException(
                 status_code=400, detail="некорректный JSON в сообщении")

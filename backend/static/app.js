@@ -20,6 +20,7 @@ const state = {
   logs: [],          // все полученные записи (ограничиваем лимитом)
   maxLogs: 500,
   paused: false,
+  wsConnected: null, // состояние live-канала (для перерисовки при смене языка)
   filters: { socket: "", changedOnly: false, search: "", kind: "" },
   ruleSocket: "",    // выбранная цель во вкладке «Правила»
   rulesData: [],
@@ -88,6 +89,7 @@ function prettyJSON(str) {
 // Вкладки
 // ---------------------------------------------------------------------------
 function setTab(name) {
+  localStorage.setItem("wti_tab", name);  // запоминаем вкладку между перезагрузками
   document.querySelectorAll(".tab-btn").forEach((b) => {
     const active = b.dataset.tab === name;
     b.classList.toggle("bg-panel2", active);
@@ -145,7 +147,7 @@ function logCard(log) {
 
   // Метка направления для HTTP (request/response).
   const evtLabel = kind === "http"
-    ? (log.event === "request" ? " · запрос" : log.event === "response" ? " · ответ" : "")
+    ? (log.event === "request" ? t("log.reqSuffix") : log.event === "response" ? t("log.respSuffix") : "")
     : "";
 
   const head = el("div", "flex items-center gap-2 px-3 py-2 cursor-pointer select-none hover:bg-panel2");
@@ -154,17 +156,17 @@ function logCard(log) {
     <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}${esc(evtLabel)}</span>
     <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
     ${log.changed
-      ? '<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs">✎ изменено</span>'
-      : '<span class="px-2 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs">без изменений</span>'}
+      ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs">${esc(t("log.changed"))}</span>`
+      : `<span class="px-2 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs">${esc(t("log.unchanged"))}</span>`}
     <span class="ml-auto text-xs text-slate-500 truncate max-w-[40%]">${esc(log.url || "")}</span>
     <span class="text-slate-500 text-xs">▾</span>`;
 
   const body = el("div", "hidden border-t border-edge");
   if (log.changed && log.after_json) {
-    body.appendChild(diffBlock("Было (исходное)", log.before_json, "text-red-300"));
-    body.appendChild(diffBlock("Стало (подменено)", log.after_json, "text-emerald-300"));
+    body.appendChild(diffBlock(t("log.before"), log.before_json, "text-red-300"));
+    body.appendChild(diffBlock(t("log.after"), log.after_json, "text-emerald-300"));
   } else {
-    body.appendChild(diffBlock("Сообщение", log.before_json || log.after_json, "text-slate-300"));
+    body.appendChild(diffBlock(t("log.message"), log.before_json || log.after_json, "text-slate-300"));
   }
 
   head.addEventListener("click", () => body.classList.toggle("hidden"));
@@ -184,8 +186,8 @@ function connCard(log) {
     <span class="text-xs text-slate-500 tabular-nums">${esc(time)}</span>
     <span>${isOpen ? "\uD83D\uDD0C" : "\u26D4"}</span>
     <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
-    <span class="text-xs ${isOpen ? "text-emerald-300" : "text-slate-400"}">${isOpen ? "соединение открыто" : "соединение закрыто"}</span>
-    ${known ? "" : '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs">нет правил · задайте «URL содержит»</span>'}
+    <span class="text-xs ${isOpen ? "text-emerald-300" : "text-slate-400"}">${esc(isOpen ? t("conn.open") : t("conn.close"))}</span>
+    ${known ? "" : `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs">${esc(t("conn.noRules"))}</span>`}
     <span class="ml-auto text-xs text-slate-400 font-mono truncate max-w-[60%]">${esc(log.url || "")}</span>`;
   return card;
 }
@@ -233,8 +235,9 @@ function connectWS() {
 }
 
 function setWsStatus(connected) {
+  state.wsConnected = connected;
   $("#wsDot").className = `w-2.5 h-2.5 rounded-full ${connected ? "bg-emerald-500 animate-pulse" : "bg-red-500"}`;
-  $("#wsStatus").textContent = connected ? "в реальном времени" : "переподключение…";
+  $("#wsStatus").textContent = connected ? t("status.live") : t("status.reconnecting");
   $("#wsStatus").className = connected ? "text-emerald-400" : "text-red-400";
 }
 
@@ -265,16 +268,16 @@ function targetOption(t) {
 function fillTargetSelects() {
   const opts = state.targets.map(targetOption).join("");
   const flt = $("#fltSocket");
-  if (flt) { const v = flt.value; flt.innerHTML = '<option value="">Все цели</option>' + opts; flt.value = v; }
+  if (flt) { const v = flt.value; flt.innerHTML = `<option value="">${esc(t("logs.allTargets"))}</option>` + opts; flt.value = v; }
   const rule = $("#ruleSocket");
   if (rule) { rule.innerHTML = opts; rule.value = state.ruleSocket; }
   const msg = $("#msgSocket");
-  if (msg) { const v = msg.value; msg.innerHTML = '<option value="">— цель —</option>' + opts; msg.value = v; }
+  if (msg) { const v = msg.value; msg.innerHTML = `<option value="">${esc(t("tpl.targetOpt"))}</option>` + opts; msg.value = v; }
 }
 
 async function loadRules() {
   const panel = $("#socketsPanel");
-  panel.innerHTML = '<div class="text-slate-500 text-sm">Загрузка…</div>';
+  panel.innerHTML = `<div class="text-slate-500 text-sm">${esc(t("tpl.loading"))}</div>`;
   try {
     const [rules, messages] = await Promise.all([
       api("/api/rules"),
@@ -285,7 +288,7 @@ async function loadRules() {
     state.messagesData = messages;
     renderRulesForSocket();
   } catch (e) {
-    panel.innerHTML = `<div class="text-red-400 text-sm">Ошибка загрузки: ${esc(e.message)}</div>`;
+    panel.innerHTML = `<div class="text-red-400 text-sm">${esc(t("common.loadError", { err: e.message }))}</div>`;
   }
 }
 
@@ -295,8 +298,7 @@ function renderRulesForSocket() {
   const panel = $("#socketsPanel");
   panel.innerHTML = "";
   if (!socket) {
-    panel.appendChild(el("div", "text-slate-500 text-sm",
-      "Целей пока нет. Нажмите «+ Новая цель», чтобы добавить WebSocket или HTTP."));
+    panel.appendChild(el("div", "text-slate-500 text-sm", t("rules.noTargets")));
     $("#ruleMsgEditor").classList.add("hidden");
     return;
   }
@@ -312,7 +314,7 @@ function renderRulesForSocket() {
   const sel = $("#ruleMsgSelect");
   const msgs = state.messagesData.filter((m) => m.socket === socket);
   sel.innerHTML =
-    '<option value="">— сохранённое сообщение —</option>' +
+    `<option value="">${esc(t("rules.savedTemplateOpt"))}</option>` +
     msgs.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("");
   sel.value = "";
   $("#ruleMsgEditor").classList.add("hidden");
@@ -333,7 +335,7 @@ function loadRuleMessage(id) {
     ruleEditor.current = JSON.parse(m.edited_json);
     ruleEditor.rawFlat = flatten(ruleEditor.raw);
   } catch (e) {
-    toast("Не удалось разобрать сообщение: " + e.message, "err");
+    toast(t("gen.parseFail", { err: e.message }), "err");
     return;
   }
   $("#ruleMsgTitle").textContent = m.name;
@@ -350,9 +352,10 @@ async function ruleMsgGenerate() {
       method: "PUT",
       body: JSON.stringify({ edited_json: JSON.stringify(ruleEditor.current) }),
     });
-    const res = await api(`/api/messages/${m.id}/generate-rules`, { method: "POST" });
-    if (res.created > 0) toast(`Создано/обновлено правил: ${res.created}`);
-    else toast("Изменений не найдено — правила не созданы", "info");
+    // Шаблон целиком → правила (all=true): правило создаётся даже без правок.
+    const res = await api(`/api/messages/${m.id}/generate-rules?all=true`, { method: "POST" });
+    if (res.created > 0) toast(t("gen.created", { n: res.created }));
+    else toast(t("gen.noChanges"), "info");
     loadRules();  // обновить список правил выбранного сокета
   } catch (e) {
     toast(e.message, "err");
@@ -361,6 +364,7 @@ async function ruleMsgGenerate() {
 
 function socketCard(socket, setting, rules) {
   const kind = (setting && setting.kind) || "ws";
+  const isEnabled = !!(setting && setting.enabled);
   const badge = nameBadge(socket);
   const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
   const card = el("div", "bg-panel border border-edge rounded-lg");
@@ -368,9 +372,9 @@ function socketCard(socket, setting, rules) {
   // Метод актуален только для HTTP.
   const methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
   const methodField = kind === "http"
-    ? `<label class="flex items-center gap-2 text-sm text-slate-400">Метод:
+    ? `<label class="flex items-center gap-2 text-sm text-slate-400">${esc(t("rules.methodLabel"))}
          <select data-method="${esc(socket)}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
-           ${methods.map((mm) => `<option value="${mm}" ${(setting?.method || "") === mm ? "selected" : ""}>${mm || "любой"}</option>`).join("")}
+           ${methods.map((mm) => `<option value="${mm}" ${(setting?.method || "") === mm ? "selected" : ""}>${mm || esc(t("rules.any"))}</option>`).join("")}
          </select></label>`
     : "";
 
@@ -380,25 +384,23 @@ function socketCard(socket, setting, rules) {
     <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
     <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
     <label class="flex items-center gap-2 text-sm text-slate-400">
-      URL содержит:
+      ${esc(t("rules.urlContainsLabel"))}
       <input data-url="${esc(socket)}" value="${esc(setting?.url_match || "")}"
              class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
     </label>
     ${methodField}
-    <label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer">
-      <input data-enabled="${esc(socket)}" type="checkbox" class="accent-emerald-500" ${setting?.enabled ? "checked" : ""} />
-      активен
-    </label>
+    ${isEnabled
+      ? `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30">${esc(t("rules.disableSub"))}</button>`
+      : `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30">${esc(t("rules.enableSub"))}</button>`}
     <div class="ml-auto flex items-center gap-2">
-      <button data-savesetting="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">Сохранить</button>
-      <button data-deltarget="${esc(socket)}" class="text-sm px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="Удалить цель вместе с правилами">✕</button>
+      <button data-savesetting="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rules.save"))}</button>
+      <button data-deltarget="${esc(socket)}" class="text-sm px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
     </div>`;
   card.appendChild(head);
 
   head.querySelector(`[data-savesetting="${cssEsc(socket)}"]`).addEventListener("click", async () => {
     const url_match = head.querySelector(`[data-url="${cssEsc(socket)}"]`).value.trim();
-    const enabled = head.querySelector(`[data-enabled="${cssEsc(socket)}"]`).checked;
-    const body = { url_match, enabled };
+    const body = { url_match };
     if (kind === "http") {
       const ms = head.querySelector(`[data-method="${cssEsc(socket)}"]`);
       body.method = ms && ms.value ? ms.value : null;
@@ -408,19 +410,39 @@ function socketCard(socket, setting, rules) {
         method: "PUT",
         body: JSON.stringify(body),
       });
-      toast(`Настройки «${socket}» сохранены`);
+      toast(t("rules.settingsSaved", { name: socket }));
       loadTargets();
     } catch (e) {
       toast(e.message, "err");
     }
   });
 
+  // Кнопка вкл/выкл подмены (с подтверждением).
+  head.querySelector(`[data-toggleenabled="${cssEsc(socket)}"]`).addEventListener("click", async () => {
+    const confirmMsg = isEnabled
+      ? t("rules.disableConfirm", { name: socket })
+      : t("rules.enableConfirm", { name: socket });
+    if (!confirm(confirmMsg)) return;
+    try {
+      await api(`/api/settings/${encodeURIComponent(socket)}`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled: !isEnabled }),
+      });
+      toast(isEnabled
+        ? t("rules.subDisabled", { name: socket })
+        : t("rules.subEnabled", { name: socket }));
+      loadRules();
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+
   head.querySelector(`[data-deltarget="${cssEsc(socket)}"]`).addEventListener("click", async () => {
-    if (!confirm(`Удалить цель «${socket}» вместе со всеми её правилами?`)) return;
+    if (!confirm(t("rules.delTargetConfirm", { name: socket }))) return;
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
       state.ruleSocket = "";
-      toast(`Цель «${socket}» удалена`);
+      toast(t("rules.targetDeleted", { name: socket }));
       loadRules();
     } catch (e) {
       toast(e.message, "err");
@@ -440,19 +462,19 @@ function socketCard(socket, setting, rules) {
 
 function ruleRow(rule) {
   const row = el("div", "flex flex-wrap items-center gap-2 bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
-  const t = rule.rule_type;
+  const rt = rule.rule_type;
   let tag, descr;
-  if (t === "set_key") {
+  if (rt === "set_key") {
     tag = "set_key";
     descr = `ключ <b class="text-slate-200">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
-  } else if (t === "set_path") {
+  } else if (rt === "set_path") {
     tag = "set_path";
     descr = `путь <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   } else {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   }
-  const dirLabels = { request: "запрос", response: "ответ", both: "запрос+ответ" };
+  const dirLabels = { request: t("dir.request"), response: t("dir.response"), both: t("dir.both") };
   const dir = rule.direction || "both";
   const isHttp = targetKind(rule.socket) === "http";
   const dirBadge = isHttp
@@ -464,14 +486,14 @@ function ruleRow(rule) {
     <span>${descr}</span>
     <span class="text-xs text-slate-500">(${esc(rule.value_type)})</span>
     <label class="flex items-center gap-1 ml-auto text-xs text-slate-400 cursor-pointer">
-      <input type="checkbox" class="accent-emerald-500" ${rule.enabled ? "checked" : ""} data-toggle="${rule.id}" /> вкл
+      <input type="checkbox" class="accent-emerald-500" ${rule.enabled ? "checked" : ""} data-toggle="${rule.id}" /> ${esc(t("rule.on"))}
     </label>
     <button data-del="${rule.id}" class="text-red-400/80 hover:text-red-400 px-1">✕</button>`;
 
   row.querySelector(`[data-toggle="${rule.id}"]`).addEventListener("change", async (e) => {
     try {
       await api(`/api/rules/${rule.id}`, { method: "PUT", body: JSON.stringify({ enabled: e.target.checked }) });
-      toast(e.target.checked ? "Правило включено" : "Правило выключено");
+      toast(e.target.checked ? t("rule.enabled") : t("rule.disabled"));
     } catch (err) {
       toast(err.message, "err");
     }
@@ -480,7 +502,7 @@ function ruleRow(rule) {
     try {
       await api(`/api/rules/${rule.id}`, { method: "DELETE" });
       row.remove();
-      toast("Правило удалено");
+      toast(t("rule.deleted"));
     } catch (err) {
       toast(err.message, "err");
     }
@@ -492,32 +514,32 @@ function addRuleForm(socket, kind = "ws") {
   const form = el("form", "flex flex-wrap items-end gap-2 pt-3 mt-2 border-t border-edge");
   const dirField = kind === "http"
     ? `<div>
-         <label class="block text-xs text-slate-500 mb-1">Направление</label>
+         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.direction"))}</label>
          <select name="direction" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
-           <option value="both">запрос+ответ</option>
-           <option value="request">запрос</option>
-           <option value="response">ответ</option>
+           <option value="both">${esc(t("dir.both"))}</option>
+           <option value="request">${esc(t("dir.request"))}</option>
+           <option value="response">${esc(t("dir.response"))}</option>
          </select>
        </div>`
     : "";
   form.innerHTML = `
     <div>
-      <label class="block text-xs text-slate-500 mb-1">Тип</label>
+      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.type"))}</label>
       <select name="rule_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
-        <option value="set_key">set_key (по ключу)</option>
-        <option value="replace_value">replace (по значению)</option>
+        <option value="set_key">${esc(t("form.setKeyOpt"))}</option>
+        <option value="replace_value">${esc(t("form.replaceOpt"))}</option>
       </select>
     </div>
     <div>
-      <label class="block text-xs text-slate-500 mb-1" data-lbl>Ключ</label>
+      <label class="block text-xs text-slate-500 mb-1" data-lbl>${esc(t("form.key"))}</label>
       <input name="match" placeholder="status" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
     <div>
-      <label class="block text-xs text-slate-500 mb-1">Новое значение</label>
+      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.newValue"))}</label>
       <input name="new_value" placeholder="online" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
     <div>
-      <label class="block text-xs text-slate-500 mb-1">Тип значения</label>
+      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
       <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
         <option value="string">string</option>
         <option value="number">number</option>
@@ -526,12 +548,12 @@ function addRuleForm(socket, kind = "ws") {
       </select>
     </div>
     ${dirField}
-    <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">+ Добавить</button>`;
+    <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(t("form.add"))}</button>`;
 
   const typeSel = form.querySelector('[name="rule_type"]');
   const lbl = form.querySelector("[data-lbl]");
   typeSel.addEventListener("change", () => {
-    lbl.textContent = typeSel.value === "set_key" ? "Ключ" : "Искомое значение";
+    lbl.textContent = typeSel.value === "set_key" ? t("form.key") : t("form.searchValue");
     form.querySelector('[name="match"]').placeholder = typeSel.value === "set_key" ? "status" : "online";
   });
 
@@ -551,12 +573,12 @@ function addRuleForm(socket, kind = "ws") {
       enabled: true,
     };
     if (!match || payload.new_value === "") {
-      toast("Заполните поля правила", "err");
+      toast(t("rule.fillFields"), "err");
       return;
     }
     try {
       await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
-      toast("Правило добавлено");
+      toast(t("rule.added"));
       loadRules();
     } catch (err) {
       toast(err.message, "err");
@@ -640,7 +662,7 @@ function countChanged(ed) {
 function setCountLabel(ed, countEl) {
   if (!countEl) return;
   const n = countChanged(ed);
-  countEl.textContent = n ? `изменено полей: ${n}` : "нет изменений";
+  countEl.textContent = n ? t("fields.changedCount", { n }) : t("fields.noChanges");
 }
 
 function applyFieldEdit(ed, path, type, rawStr, input, countEl) {
@@ -665,7 +687,7 @@ function renderFieldsInto(ed, container, countEl) {
   const curFlat = flatten(ed.current);
   const paths = Object.keys(curFlat);
   if (!paths.length) {
-    container.appendChild(el("div", "text-slate-500 text-sm", "В сообщении нет полей."));
+    container.appendChild(el("div", "text-slate-500 text-sm", t("fields.none")));
   }
   for (const path of paths) {
     const val = curFlat[path];
@@ -713,21 +735,21 @@ function renderFields() {
 function msgParse() {
   const txt = $("#msgRaw").value.trim();
   if (!txt) {
-    toast("Вставьте JSON-сообщение", "err");
+    toast(t("tpl.pasteJson"), "err");
     return;
   }
   let obj;
   try {
     obj = JSON.parse(txt);
   } catch (e) {
-    toast("Некорректный JSON: " + e.message, "err");
+    toast(t("tpl.badJson", { err: e.message }), "err");
     return;
   }
   editor.raw = obj;
   editor.current = JSON.parse(JSON.stringify(obj));
   editor.rawFlat = flatten(obj);
   renderFields();
-  toast("Разложено на поля");
+  toast(t("tpl.parsed"));
 }
 
 function msgNew() {
@@ -744,13 +766,13 @@ function msgNew() {
 
 async function saveMessage() {
   if (!editor.current) {
-    toast("Сначала разложите сообщение на поля", "err");
+    toast(t("tpl.parseFirst"), "err");
     return null;
   }
   const name = $("#msgName").value.trim();
   const socket = $("#msgSocket").value;
   if (!name) {
-    toast("Укажите название сообщения", "err");
+    toast(t("tpl.enterName"), "err");
     return null;
   }
   const kind = socket && targetKind(socket) === "http" ? "http" : "websocket";
@@ -770,7 +792,7 @@ async function saveMessage() {
       saved = await api("/api/messages", { method: "POST", body: JSON.stringify(payload) });
       editor.editingId = saved.id;
     }
-    toast("Сообщение сохранено");
+    toast(t("tpl.saved"));
     loadMessages();
     return saved.id;
   } catch (e) {
@@ -781,9 +803,10 @@ async function saveMessage() {
 
 async function genRulesForId(id) {
   try {
-    const res = await api(`/api/messages/${id}/generate-rules`, { method: "POST" });
-    if (res.created > 0) toast(`Создано/обновлено правил: ${res.created}`);
-    else toast("Изменений не найдено — правила не созданы", "info");
+    // Шаблон целиком → правила (all=true): правило создаётся даже без правок.
+    const res = await api(`/api/messages/${id}/generate-rules?all=true`, { method: "POST" });
+    if (res.created > 0) toast(t("gen.created", { n: res.created }));
+    else toast(t("gen.noChanges"), "info");
   } catch (e) {
     toast(e.message, "err");
   }
@@ -791,7 +814,7 @@ async function genRulesForId(id) {
 
 async function genRulesFromEditor() {
   if (!$("#msgSocket").value) {
-    toast("Для генерации правил выберите цель", "err");
+    toast(t("gen.selectTarget"), "err");
     return;
   }
   const id = await saveMessage();
@@ -816,7 +839,7 @@ function msgCard(m) {
   const badge = nameBadge(m.socket);
   const mkind = m.kind === "http" ? "http" : "ws";
   const kindCls = KIND_BADGE[mkind];
-  const dirLabels = { request: "запрос", response: "ответ", both: "запрос+ответ" };
+  const dirLabels = { request: t("dir.request"), response: t("dir.response"), both: t("dir.both") };
   const dirTag = mkind === "http"
     ? `<span class="px-1.5 py-0.5 rounded border text-xs bg-orange-500/15 text-orange-300 border-orange-500/40">${esc(dirLabels[m.direction || "both"])}</span>`
     : "";
@@ -825,21 +848,21 @@ function msgCard(m) {
       <span class="font-medium text-slate-200 truncate">${esc(m.name)}</span>
       <span class="px-1.5 py-0.5 rounded border text-xs ${kindCls}">${esc(KIND_LABEL[mkind])}</span>
       ${dirTag}
-      <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || "— цель —")}</span>
+      <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || t("tpl.targetOpt"))}</span>
       <span class="ml-auto flex gap-1">
-        <button data-load="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-sky-500 hover:text-sky-300 text-xs">Открыть</button>
-        <button data-gen="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-emerald-500 hover:text-emerald-300 text-xs">⚙ Правила</button>
+        <button data-load="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-sky-500 hover:text-sky-300 text-xs">${esc(t("tpl.open"))}</button>
+        <button data-gen="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-emerald-500 hover:text-emerald-300 text-xs">${esc(t("tpl.rulesBtn"))}</button>
         <button data-del="${m.id}" class="px-2 py-0.5 rounded text-red-400/80 hover:text-red-400 text-xs">✕</button>
       </span>
     </div>`;
   card.querySelector(`[data-load="${m.id}"]`).addEventListener("click", () => loadMessageIntoEditor(m));
   card.querySelector(`[data-gen="${m.id}"]`).addEventListener("click", () => genRulesForId(m.id));
   card.querySelector(`[data-del="${m.id}"]`).addEventListener("click", async () => {
-    if (!confirm(`Удалить сообщение «${m.name}»?`)) return;
+    if (!confirm(t("tpl.delConfirm", { name: m.name }))) return;
     try {
       await api(`/api/messages/${m.id}`, { method: "DELETE" });
       if (editor.editingId === m.id) msgNew();
-      toast("Сообщение удалено");
+      toast(t("tpl.deleted"));
       loadMessages();
     } catch (e) {
       toast(e.message, "err");
@@ -850,17 +873,17 @@ function msgCard(m) {
 
 async function loadMessages() {
   const list = $("#msgList");
-  list.innerHTML = '<div class="text-slate-500 text-sm">Загрузка…</div>';
+  list.innerHTML = `<div class="text-slate-500 text-sm">${esc(t("tpl.loading"))}</div>`;
   try {
     const msgs = await api("/api/messages");
     list.innerHTML = "";
     if (!msgs.length) {
-      list.appendChild(el("div", "text-slate-500 text-sm", "Пока нет сохранённых сообщений."));
+      list.appendChild(el("div", "text-slate-500 text-sm", t("tpl.empty")));
       return;
     }
     for (const m of msgs) list.appendChild(msgCard(m));
   } catch (e) {
-    list.innerHTML = `<div class="text-red-400 text-sm">Ошибка загрузки: ${esc(e.message)}</div>`;
+    list.innerHTML = `<div class="text-red-400 text-sm">${esc(t("common.loadError", { err: e.message }))}</div>`;
   }
 }
 
@@ -868,10 +891,25 @@ async function loadMessages() {
 // Инициализация
 // ---------------------------------------------------------------------------
 function init() {
+  applyStaticI18n();
   document.querySelectorAll(".tab-btn").forEach((b) =>
     b.addEventListener("click", () => setTab(b.dataset.tab))
   );
-  setTab("logs");
+  setTab(localStorage.getItem("wti_tab") || "logs");  // восстанавливаем вкладку
+
+  // Переключатель языка (RU/EN) — настройка хранится в localStorage (i18n.js).
+  const langBtn = $("#langToggle");
+  if (langBtn) langBtn.addEventListener("click", toggleLang);
+
+  // Перерисовать динамический контент после смены языка.
+  window.__onLangChange = () => {
+    if (state.wsConnected !== null) setWsStatus(state.wsConnected);
+    $("#btnPause").innerHTML = state.paused ? t("logs.resume") : t("logs.pause");
+    renderLogs();
+    const active = localStorage.getItem("wti_tab") || "logs";
+    if (active === "rules") loadRules();
+    if (active === "messages") loadMessages();
+  };
 
   $("#fltSocket").addEventListener("change", (e) => { state.filters.socket = e.target.value; renderLogs(); });
   $("#fltKind").addEventListener("change", (e) => { state.filters.kind = e.target.value; renderLogs(); });
@@ -880,19 +918,19 @@ function init() {
 
   $("#btnPause").addEventListener("click", () => {
     state.paused = !state.paused;
-    $("#btnPause").innerHTML = state.paused ? "▶ Продолжить" : "⏸ Пауза";
+    $("#btnPause").innerHTML = state.paused ? t("logs.resume") : t("logs.pause");
     $("#btnPause").classList.toggle("border-amber-500", state.paused);
     $("#btnPause").classList.toggle("text-amber-300", state.paused);
     if (!state.paused) renderLogs();
   });
 
   $("#btnClear").addEventListener("click", async () => {
-    if (!confirm("Очистить все логи? Действие необратимо.")) return;
+    if (!confirm(t("logs.clearConfirm"))) return;
     try {
       await api("/api/logs", { method: "DELETE" });
       state.logs = [];
       renderLogs();
-      toast("Логи очищены");
+      toast(t("logs.cleared"));
     } catch (e) {
       toast(e.message, "err");
     }
