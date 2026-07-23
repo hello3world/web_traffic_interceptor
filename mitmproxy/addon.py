@@ -143,17 +143,32 @@ def apply_paths(data, set_paths: dict) -> bool:
     return changed
 
 
-def apply_direction(data, dir_cfg: dict) -> bool:
-    """Применить все виды правил из букета направления. Возвращает changed."""
+def apply_direction(data, dir_cfg: dict):
+    """Применить все виды правил из букета направления.
+
+    Возвращает кортеж (changed, data). Тело может быть заменено целиком
+    (правило set_body), поэтому возвращаем актуальную ссылку на данные —
+    вызывающая сторона сериализует именно её.
+    """
     if not dir_cfg:
-        return False
-    changed = apply_rules(
+        return False, data
+    # Полная подмена тела имеет наивысший приоритет: указанное пользователем
+    # тело становится ответом ЦЕЛИКОМ (можно добавить больше элементов
+    # массива, новые поля и т.п.). Остальные правила (set_keys/
+    # replace_values/set_paths) при этом НЕ применяются — иначе они затрут
+    # вставленные данные (напр. вернут исходное число элементов/значений).
+    body = dir_cfg.get("body")
+    if body is not None:
+        return (data != body), body
+    changed = False
+    if apply_rules(
         data, dir_cfg.get("set_keys", {}), dir_cfg.get("replace_values", {})
-    )
+    ):
+        changed = True
     # точечные подмены по пути — после рекурсивных, чтобы иметь приоритет
     if apply_paths(data, dir_cfg.get("set_paths", {})):
         changed = True
-    return changed
+    return changed, data
 
 
 class Interceptor:
@@ -263,7 +278,7 @@ class Interceptor:
 
         cfg = rules.get(socket, {})
         # WS: сервер→клиент — читаем букет response
-        changed = apply_direction(data, cfg.get("response", {}))
+        changed, data = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
             after_text = json.dumps(
@@ -300,7 +315,7 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed = apply_direction(data, cfg.get("request", {}))
+        changed, data = apply_direction(data, cfg.get("request", {}))
         after_text = None
         if changed:
             after_text = json.dumps(
@@ -330,7 +345,7 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed = apply_direction(data, cfg.get("response", {}))
+        changed, data = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
             after_text = json.dumps(

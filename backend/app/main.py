@@ -306,7 +306,7 @@ async def internal_rules():
         await db.close()
 
     def _empty_dir():
-        return {"set_keys": {}, "replace_values": {}, "set_paths": {}}
+        return {"set_keys": {}, "replace_values": {}, "set_paths": {}, "body": None}
 
     def _new_bucket(url_match="", enabled=True, kind="ws", method=None):
         return {
@@ -347,6 +347,9 @@ async def internal_rules():
                 slot["replace_values"][r["match_value"]] = casted
             elif r["rule_type"] == "set_path" and r["match_key"]:
                 slot["set_paths"][r["match_key"]] = casted
+            elif r["rule_type"] == "set_body":
+                # Полная подмена тела направления: последнее правило побеждает.
+                slot["body"] = casted
 
     return grouped
 

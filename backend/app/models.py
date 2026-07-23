@@ -3,7 +3,7 @@
 from typing import Optional, Literal
 from pydantic import BaseModel
 
-RuleType = Literal["set_key", "replace_value", "set_path"]
+RuleType = Literal["set_key", "replace_value", "set_path", "set_body"]
 ValueType = Literal["string", "number", "boolean", "json"]
 Direction = Literal["request", "response", "both"]
 Kind = Literal["ws", "http"]

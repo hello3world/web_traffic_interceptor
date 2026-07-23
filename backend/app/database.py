@@ -17,7 +17,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS rules (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     socket      TEXT NOT NULL,
-    rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path')),
+    rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body')),
     match_key   TEXT,
     match_value TEXT,
     new_value   TEXT NOT NULL,
@@ -146,6 +146,39 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     if "direction" not in rcols:
         await conn.execute(
             "ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
+        )
+
+    # rules.rule_type — добавление 'set_body' (полная подмена тела). Старый CHECK
+    # его не знает; SQLite не умеет менять CHECK — пересоздаём таблицу, сохраняя
+    # данные и колонку direction (она уже гарантированно есть после блока выше).
+    cur = await conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='rules'"
+    )
+    row = await cur.fetchone()
+    if row and row[0] and "set_body" not in row[0]:
+        await conn.executescript(
+            """
+            ALTER TABLE rules RENAME TO rules_old;
+            CREATE TABLE rules (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                socket      TEXT NOT NULL,
+                rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body')),
+                match_key   TEXT,
+                match_value TEXT,
+                new_value   TEXT NOT NULL,
+                value_type  TEXT NOT NULL DEFAULT 'string'
+                            CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
+                direction   TEXT NOT NULL DEFAULT 'both'
+                            CHECK (direction IN ('request', 'response', 'both')),
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            INSERT INTO rules (id, socket, rule_type, match_key, match_value,
+                               new_value, value_type, direction, enabled, created_at)
+                SELECT id, socket, rule_type, match_key, match_value,
+                       new_value, value_type, direction, enabled, created_at FROM rules_old;
+            DROP TABLE rules_old;
+            """
         )
 
 

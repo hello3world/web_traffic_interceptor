@@ -362,6 +362,50 @@ async function ruleMsgGenerate() {
   }
 }
 
+// Создать правило set_body: тело направления заменяется целиком указанным JSON.
+// Так можно вернуть больше элементов массива / новые поля, которых нет в живом ответе.
+async function createBodyRule(socket, direction, obj) {
+  if (!socket) {
+    toast(t("gen.selectTarget"), "err");
+    return false;
+  }
+  try {
+    await api("/api/rules", {
+      method: "POST",
+      body: JSON.stringify({
+        socket,
+        rule_type: "set_body",
+        match_key: null,
+        match_value: null,
+        new_value: JSON.stringify(obj),
+        value_type: "json",
+        direction: direction || "both",
+        enabled: true,
+      }),
+    });
+    toast(t("rule.bodyAdded"));
+    return true;
+  } catch (e) {
+    toast(e.message, "err");
+    return false;
+  }
+}
+
+// Вкладка «Правила»: заменить всё тело по подтянутому шаблону.
+async function ruleMsgBody() {
+  const m = ruleEditor.msg;
+  if (!m) return;
+  try {
+    await api(`/api/messages/${m.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ edited_json: JSON.stringify(ruleEditor.current) }),
+    });
+    if (await createBodyRule(m.socket, m.direction, ruleEditor.current)) loadRules();
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
 function socketCard(socket, setting, rules) {
   const kind = (setting && setting.kind) || "ws";
   const isEnabled = !!(setting && setting.enabled);
@@ -470,6 +514,11 @@ function ruleRow(rule) {
   } else if (rt === "set_path") {
     tag = "set_path";
     descr = `путь <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+  } else if (rt === "set_body") {
+    tag = "set_body";
+    const preview = String(rule.new_value || "");
+    const short = preview.length > 80 ? preview.slice(0, 80) + "…" : preview;
+    descr = `${esc(t("rule.bodyDescr"))} <b class="text-emerald-300 font-mono">${esc(short)}</b>`;
   } else {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
@@ -821,6 +870,17 @@ async function genRulesFromEditor() {
   if (id) await genRulesForId(id);
 }
 
+// Вкладка «Сообщения»: сохранить шаблон и создать правило полной подмены тела.
+async function bodyRuleFromEditor() {
+  const socket = $("#msgSocket").value;
+  if (!socket) {
+    toast(t("gen.selectTarget"), "err");
+    return;
+  }
+  const id = await saveMessage();
+  if (id) await createBodyRule(socket, $("#msgDirection").value || "both", editor.current);
+}
+
 function loadMessageIntoEditor(m) {
   editor.editingId = m.id;
   editor.raw = JSON.parse(m.raw_json);
@@ -941,6 +1001,7 @@ function init() {
   $("#msgNew").addEventListener("click", msgNew);
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
+  $("#msgBody").addEventListener("click", bodyRuleFromEditor);
 
   // Вкладка «Правила»: выбор цели и подтягивание сообщений
   $("#ruleSocket").addEventListener("change", (e) => {
@@ -952,6 +1013,7 @@ function init() {
     else $("#ruleMsgEditor").classList.add("hidden");
   });
   $("#ruleMsgGen").addEventListener("click", ruleMsgGenerate);
+  $("#ruleMsgBody").addEventListener("click", ruleMsgBody);
   $("#ruleMsgClose").addEventListener("click", () => {
     $("#ruleMsgEditor").classList.add("hidden");
     $("#ruleMsgSelect").value = "";

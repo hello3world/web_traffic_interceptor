@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Docker / runtime data (SQLite DB, logs)
+*.db
+*.sqlite
+*.sqlite3
+data/
+
+# mitmproxy runtime certs (сгенерированные в контейнере)
+# Примечание: корневой mitmproxy-ca-cert.pem остаётся в репо — он нужен для установки на клиентах.
+.mitmproxy/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Временные файлы
+*.log
+*.tmp
+
+
+__pycache__/
+*.pyc
