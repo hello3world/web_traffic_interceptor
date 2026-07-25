@@ -29,6 +29,7 @@
     ::-webkit-scrollbar { width: 10px; height: 10px; }
     ::-webkit-scrollbar-thumb { background: #2a3550; border-radius: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
+    select { cursor: pointer; }
     .fade-in { animation: fade 0.25s ease; }
     @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
     .tree-wrap { line-height: 1.5; }
@@ -37,6 +38,49 @@
     /* Skeleton shimmer (X-5) */
     .skeleton { background: linear-gradient(90deg, #1a2233 25%, #243049 50%, #1a2233 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite; border-radius: 6px; }
     @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+    /* JSON editor: подсветка синтаксиса (прозрачная textarea поверх pre) */
+    .json-editor-wrap { position: relative; }
+    .json-editor-wrap pre,
+    .json-editor-wrap textarea {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+      line-height: 1.5;
+      padding: 0.5rem 0.75rem;
+      margin: 0;
+      border: 1px solid #243049;
+      border-radius: 0.375rem;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      box-sizing: border-box;
+      width: 100%;
+    }
+    .json-editor-wrap pre {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: #121826;
+      color: #cbd5e1;
+      overflow: hidden;
+    }
+    .json-editor-wrap textarea {
+      position: relative;
+      display: block;
+      background: transparent;
+      color: transparent;
+      caret-color: #e2e8f0;
+      resize: none;
+      outline: none;
+      min-height: 10rem;
+    }
+    .json-editor-wrap:focus-within pre,
+    .json-editor-wrap:focus-within textarea { border-color: #10b981; }
+    .json-editor-wrap textarea::placeholder { color: #64748b; }
+    .tok-key { color: #7dd3fc; }
+    .tok-str { color: #6ee7b7; }
+    .tok-num { color: #fbbf24; }
+    .tok-bool { color: #c4b5fd; }
+    .tok-null { color: #94a3b8; }
   </style>
 </head>
 <body class="bg-base text-slate-200 min-h-screen antialiased">

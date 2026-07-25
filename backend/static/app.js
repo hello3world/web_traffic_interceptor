@@ -86,6 +86,39 @@ function prettyJSON(str) {
   }
 }
 
+// Подсветка синтаксиса JSON: токенизация с сохранением пробелов.
+function highlightJSON(text) {
+  if (!text) return "";
+  const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const re = /("(?:[^"\\]|\\.)*")(\s*:)?|\b(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|\b(true|false)\b|\b(null)\b/g;
+  let result = "", last = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    result += escHtml(text.slice(last, m.index));
+    if (m[1] !== undefined) {
+      if (m[2] !== undefined) {
+        result += `<span class="tok-key">${escHtml(m[1])}</span>${escHtml(m[2])}`;
+      } else {
+        result += `<span class="tok-str">${escHtml(m[1])}</span>`;
+      }
+    } else if (m[3] !== undefined) {
+      result += `<span class="tok-num">${escHtml(m[3])}</span>`;
+    } else if (m[4] !== undefined) {
+      result += `<span class="tok-bool">${escHtml(m[4])}</span>`;
+    } else if (m[5] !== undefined) {
+      result += `<span class="tok-null">${escHtml(m[5])}</span>`;
+    }
+    last = re.lastIndex;
+  }
+  result += escHtml(text.slice(last));
+  return result;
+}
+
+// Авторастягивание textarea по содержимому.
+function autoResize(ta) {
+  ta.style.height = "auto";
+  ta.style.height = ta.scrollHeight + "px";
+}
+
 // Skeleton-заглушки для загрузки (X-5)
 function skeletonRows(n = 3) {
   let html = "";
@@ -474,11 +507,15 @@ function renderRulesForSocket() {
   );
 
   // Список сохранённых сообщений для этой цели.
+  // Баг-фикс: показываем и шаблоны без цели (socket=null) — они видны в
+  // «Шаблонах», но раньше пропадали из этого списка.
   const sel = $("#ruleMsgSelect");
-  const msgs = state.messagesData.filter((m) => m.socket === socket);
+  const exact = state.messagesData.filter((m) => m.socket === socket);
+  const unassigned = state.messagesData.filter((m) => !m.socket);
   sel.innerHTML =
     `<option value="">${esc(t("rules.savedTemplateOpt"))}</option>` +
-    msgs.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("");
+    exact.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("") +
+    unassigned.map((m) => `<option value="${m.id}">${esc(m.name)} (${esc(t("rules.noTargetTag"))})</option>`).join("");
   sel.value = "";
   $("#ruleMsgEditor").classList.add("hidden");
 }
@@ -569,49 +606,53 @@ async function ruleMsgBody() {
   }
 }
 
-// --- Вкладка «Цели»: карточка цели (управление настройками) ---
-function targetCard(setting, rules) {
+// --- Вкладка «Цели»: строка таблицы цели (управление настройками) ---
+function targetRow(setting, rules) {
   const socket = setting.socket;
   const kind = setting.kind || "ws";
   const isEnabled = !!setting.enabled;
   const badge = nameBadge(socket);
   const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
-  const card = el("div", "bg-panel border border-edge rounded-lg");
+  const tr = el("tr", "border-b border-edge/50 hover:bg-panel2/30 transition-colors");
 
   const methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
-  const methodField = kind === "http"
-    ? `<label class="flex items-center gap-2 text-sm text-slate-400">${esc(t("rules.methodLabel"))}
-         <select data-method="${esc(socket)}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
-           ${methods.map((mm) => `<option value="${mm}" ${(setting.method || "") === mm ? "selected" : ""}>${mm || esc(t("rules.any"))}</option>`).join("")}
-         </select></label>`
-    : "";
 
-  const head = el("div", "flex flex-wrap items-center gap-3 px-4 py-3 border-b border-edge");
-  head.innerHTML = `
-    <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
-    <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
-    <label class="flex items-center gap-2 text-sm text-slate-400">
-      ${esc(t("rules.urlContainsLabel"))}
-      <input data-url="${esc(socket)}" value="${esc(setting.url_match || "")}"
-             class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
-    </label>
-    ${methodField}
-    ${isEnabled
-      ? `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30">${esc(t("rules.disableSub"))}</button>`
-      : `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30">${esc(t("rules.enableSub"))}</button>`}
-    <div class="ml-auto flex items-center gap-2">
-      <span class="text-xs text-slate-500">${esc(t("targets.ruleCount", { n: rules.length }))}</span>
-      <button data-openrules="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("targets.openRules"))}</button>
-      <button data-savesetting="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rules.save"))}</button>
-      <button data-deltarget="${esc(socket)}" class="text-sm px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
-    </div>`;
-  card.appendChild(head);
+  tr.innerHTML = `
+    <td class="px-3 py-2.5 align-top">
+      <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
+    </td>
+    <td class="px-3 py-2.5 align-top">
+      <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
+      ${!isEnabled ? `<div class="text-[10px] text-amber-300/80 mt-1">${esc(t("rules.subOffTag"))}</div>` : ""}
+    </td>
+    <td class="px-3 py-2.5 align-top">
+      <input data-url="${esc(socket)}" value="${esc(setting.url_match || "")}" placeholder="/api/…"
+             class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-44 text-slate-200" />
+    </td>
+    <td class="px-3 py-2.5 align-top">
+      ${kind === "http"
+        ? `<select data-method="${esc(socket)}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
+             ${methods.map((mm) => `<option value="${mm}" ${(setting.method || "") === mm ? "selected" : ""}>${mm || esc(t("rules.any"))}</option>`).join("")}
+           </select>`
+        : `<span class="text-slate-600 text-sm">—</span>`}
+    </td>
+    <td class="px-3 py-2.5 align-top text-sm text-slate-400 tabular-nums">${rules.length}</td>
+    <td class="px-3 py-2.5 align-top">
+      <div class="flex items-center gap-1.5 flex-wrap">
+        ${isEnabled
+          ? `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30" title="${esc(t("rules.disableSub"))}">⏸</button>`
+          : `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30" title="${esc(t("rules.enableSub"))}">▶</button>`}
+        <button data-openrules="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("targets.openRules"))}</button>
+        <button data-savesetting="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rules.save"))}</button>
+        <button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
+      </div>
+    </td>`;
 
-  head.querySelector(`[data-savesetting="${cssEsc(socket)}"]`).addEventListener("click", async () => {
-    const url_match = head.querySelector(`[data-url="${cssEsc(socket)}"]`).value.trim();
+  tr.querySelector(`[data-savesetting="${cssEsc(socket)}"]`).addEventListener("click", async () => {
+    const url_match = tr.querySelector(`[data-url="${cssEsc(socket)}"]`).value.trim();
     const body = { url_match };
     if (kind === "http") {
-      const ms = head.querySelector(`[data-method="${cssEsc(socket)}"]`);
+      const ms = tr.querySelector(`[data-method="${cssEsc(socket)}"]`);
       body.method = ms && ms.value ? ms.value : null;
     }
     try {
@@ -626,7 +667,7 @@ function targetCard(setting, rules) {
     }
   });
 
-  head.querySelector(`[data-toggleenabled="${cssEsc(socket)}"]`).addEventListener("click", async () => {
+  tr.querySelector(`[data-toggleenabled="${cssEsc(socket)}"]`).addEventListener("click", async () => {
     const confirmMsg = isEnabled
       ? t("rules.disableConfirm", { name: socket })
       : t("rules.enableConfirm", { name: socket });
@@ -645,7 +686,7 @@ function targetCard(setting, rules) {
     }
   });
 
-  head.querySelector(`[data-deltarget="${cssEsc(socket)}"]`).addEventListener("click", async () => {
+  tr.querySelector(`[data-deltarget="${cssEsc(socket)}"]`).addEventListener("click", async () => {
     if (!confirm(t("rules.delTargetConfirm", { name: socket }))) return;
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
@@ -657,12 +698,12 @@ function targetCard(setting, rules) {
     }
   });
 
-  head.querySelector(`[data-openrules="${cssEsc(socket)}"]`).addEventListener("click", () => {
+  tr.querySelector(`[data-openrules="${cssEsc(socket)}"]`).addEventListener("click", () => {
     state.ruleSocket = socket;
     setTab("rules");
   });
 
-  return card;
+  return tr;
 }
 
 // --- Проверка конфликта: set_body перекрывает set_path (X-2) ---
@@ -773,7 +814,7 @@ function rulesCard(socket, rules) {
   return card;
 }
 
-// --- Вкладка «Цели»: загрузка и отрисовка всех целей ---
+// --- Вкладка «Цели»: загрузка и отрисовка всех целей в виде таблицы ---
 async function loadTargetsView() {
   const panel = $("#targetsPanel");
   if (!panel) return;
@@ -787,10 +828,26 @@ async function loadTargetsView() {
       panel.innerHTML = `<div class="text-slate-500 text-sm space-y-1"><div>${esc(t("empty.noTargets"))}</div><div class="text-xs text-slate-600">${esc(t("empty.noTargetsHint"))}</div></div>`;
       return;
     }
+    const wrap = el("div", "bg-panel border border-edge rounded-lg overflow-x-auto");
+    const table = el("table", "w-full text-sm");
+    const thead = el("thead");
+    thead.innerHTML = `<tr class="border-b border-edge text-left text-xs uppercase tracking-wider text-slate-500">
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colType"))}</th>
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colName"))}</th>
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colUrl"))}</th>
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colMethod"))}</th>
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colRules"))}</th>
+      <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colActions"))}</th>
+    </tr>`;
+    const tbody = el("tbody");
     for (const tgt of state.targets) {
       const tgtRules = rules.filter((r) => r.socket === tgt.socket);
-      panel.appendChild(targetCard(tgt, tgtRules));
+      tbody.appendChild(targetRow(tgt, tgtRules));
     }
+    table.appendChild(thead);
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    panel.appendChild(wrap);
   } catch (e) {
     panel.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadTargetsView()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
   }
@@ -878,7 +935,7 @@ function ruleRow(rule, overridden) {
 }
 
 function addRuleForm(socket, kind = "ws") {
-  const form = el("form", "flex flex-wrap items-end gap-2 pt-3 mt-2 border-t border-edge");
+  const form = el("form", "space-y-2 pt-3 mt-2 border-t border-edge");
   const dirField = kind === "http"
     ? `<div>
          <label class="block text-xs text-slate-500 mb-1">${esc(t("form.direction"))}</label>
@@ -890,18 +947,18 @@ function addRuleForm(socket, kind = "ws") {
        </div>`
     : "";
   form.innerHTML = `
-    <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 self-center">${esc(t("form.advanced"))}</button>
-    <div data-adv-fields class="hidden flex flex-wrap items-end gap-2">
+    <div class="flex flex-wrap items-end gap-2">
+      <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 py-1.5">${esc(t("form.advanced"))}</button>
       <div>
         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.type"))}</label>
         <select name="rule_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
+          <option value="set_body">${esc(t("form.setBodyOpt"))}</option>
           <option value="set_path">${esc(t("form.setPathOpt"))}</option>
           <option value="set_key">${esc(t("form.setKeyOpt"))}</option>
           <option value="replace_value">${esc(t("form.replaceOpt"))}</option>
-          <option value="set_body">${esc(t("form.setBodyOpt"))}</option>
         </select>
       </div>
-      <div data-vtwrap>
+      <div data-vtwrap class="hidden">
         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
         <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
           <option value="string">string</option>
@@ -910,49 +967,63 @@ function addRuleForm(socket, kind = "ws") {
           <option value="json">json</option>
         </select>
       </div>
-      ${dirField}
+      <div data-adv-fields class="hidden flex items-end">
+        ${dirField}
+      </div>
+      <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(t("form.add"))}</button>
     </div>
-    <div data-matchwrap>
-      <label class="block text-xs text-slate-500 mb-1" data-lbl>${esc(t("form.path"))}</label>
-      <input name="match" placeholder="${esc(t("form.pathPh"))}" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
+    <div data-fieldsrow class="hidden flex flex-wrap items-end gap-2">
+      <div>
+        <label class="block text-xs text-slate-500 mb-1" data-lbl>${esc(t("form.path"))}</label>
+        <input name="match" placeholder="${esc(t("form.pathPh"))}" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-44" />
+      </div>
+      <div>
+        <label class="block text-xs text-slate-500 mb-1">${esc(t("form.newValue"))}</label>
+        <input name="new_value" placeholder="online" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-44" />
+      </div>
     </div>
-    <div data-valwrap>
-      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.newValue"))}</label>
-      <input name="new_value" placeholder="online" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
-    </div>
-    <div data-bodywrap class="hidden">
+    <div data-bodywrap class="w-full">
       <label class="block text-xs text-slate-500 mb-1">${esc(t("form.bodyJson"))}</label>
-      <textarea name="body_value" rows="2" placeholder='{"status":"online"}' class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-48 font-mono text-slate-200"></textarea>
-    </div>
-    <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(t("form.add"))}</button>`;
+      <div class="json-editor-wrap">
+        <pre aria-hidden="true"></pre>
+        <textarea name="body_value" spellcheck="false" data-i18n-ph="form.bodyPh" placeholder='{"status":"online"}'></textarea>
+      </div>
+    </div>`;
 
   const typeSel = form.querySelector('[name="rule_type"]');
   const lbl = form.querySelector("[data-lbl]");
-  const matchWrap = form.querySelector("[data-matchwrap]");
-  const valWrap = form.querySelector("[data-valwrap]");
+  const fieldsRow = form.querySelector("[data-fieldsrow]");
   const bodyWrap = form.querySelector("[data-bodywrap]");
   const vtWrap = form.querySelector("[data-vtwrap]");
   const advFields = form.querySelector("[data-adv-fields]");
   const advToggle = form.querySelector("[data-adv-toggle]");
+  const bodyTa = form.querySelector('[name="body_value"]');
+  const bodyPre = form.querySelector(".json-editor-wrap pre");
+
+  // Подсветка JSON + авторастягивание по содержимому.
+  function syncBodyHighlight() {
+    bodyPre.innerHTML = highlightJSON(bodyTa.value) + "\n";
+    autoResize(bodyTa);
+  }
+  bodyTa.addEventListener("input", syncBodyHighlight);
 
   // Progressive disclosure: toggle advanced fields (X-9)
   advToggle.addEventListener("click", () => {
     const hidden = advFields.classList.toggle("hidden");
+    vtWrap.classList.toggle("hidden", hidden || typeSel.value === "set_body");
     advToggle.textContent = hidden ? t("form.advanced") : t("form.advancedOpen");
   });
 
   function syncFormType() {
     const rt = typeSel.value;
     if (rt === "set_body") {
-      matchWrap.classList.add("hidden");
-      valWrap.classList.add("hidden");
+      fieldsRow.classList.add("hidden");
       vtWrap.classList.add("hidden");
       bodyWrap.classList.remove("hidden");
     } else {
-      matchWrap.classList.remove("hidden");
-      valWrap.classList.remove("hidden");
-      vtWrap.classList.remove("hidden");
+      fieldsRow.classList.remove("hidden");
       bodyWrap.classList.add("hidden");
+      if (!advFields.classList.contains("hidden")) vtWrap.classList.remove("hidden");
       if (rt === "set_key") {
         lbl.textContent = t("form.key");
         form.querySelector('[name="match"]').placeholder = "status";
@@ -966,9 +1037,12 @@ function addRuleForm(socket, kind = "ws") {
     }
   }
   typeSel.addEventListener("change", syncFormType);
+  syncFormType(); // инициализация: по умолчанию set_body (тело целиком)
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitBtn = form.querySelector('[type="submit"]');
+    if (submitBtn.disabled) return; // защита от двойного клика
     const fd = new FormData(form);
     const ruleType = fd.get("rule_type");
     const direction = fd.get("direction") || "both";
@@ -991,15 +1065,17 @@ function addRuleForm(socket, kind = "ws") {
         socket, rule_type: ruleType,
         match_key: ruleType === "set_key" || ruleType === "set_path" ? match : null,
         match_value: ruleType === "replace_value" ? match : null,
-        new_value: newVal, value_type: fd.get("value_type"), direction, enabled: true,
+        new_value: newVal, value_type: fd.get("value_type") || "string", direction, enabled: true,
       };
     }
+    submitBtn.disabled = true;
     try {
       await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
       toast(t("rule.added"));
       loadRules();
     } catch (err) {
       toast(err.message, "err");
+      submitBtn.disabled = false;
     }
   });
   return form;
