@@ -134,24 +134,27 @@ def _set_by_path(data, tokens: list, value) -> bool:
     return False
 
 
-def apply_paths(data, set_paths: dict) -> bool:
-    """Применить точечные подмены по пути. Возвращает True, если что-то изменил."""
+def apply_paths(data, set_paths: dict):
+    """Применить точечные подмены по пути. Возвращает (changed, changed_paths)."""
     changed = False
+    changed_paths = []
     for path, value in set_paths.items():
         if _set_by_path(data, _parse_path(path), value):
             changed = True
-    return changed
+            changed_paths.append(path)
+    return changed, changed_paths
 
 
 def apply_direction(data, dir_cfg: dict):
     """Применить все виды правил из букета направления.
 
-    Возвращает кортеж (changed, data). Тело может быть заменено целиком
-    (правило set_body), поэтому возвращаем актуальную ссылку на данные —
-    вызывающая сторона сериализует именно её.
+    Возвращает кортеж (changed, data, changed_paths). Тело может быть заменено
+    целиком (правило set_body), поэтому возвращаем актуальную ссылку на данные —
+    вызывающая сторона сериализует именно её. changed_paths — список путей,
+    которые были изменены (для диагностики S4-1).
     """
     if not dir_cfg:
-        return False, data
+        return False, data, []
     # Полная подмена тела имеет наивысший приоритет: указанное пользователем
     # тело становится ответом ЦЕЛИКОМ (можно добавить больше элементов
     # массива, новые поля и т.п.). Остальные правила (set_keys/
@@ -159,16 +162,19 @@ def apply_direction(data, dir_cfg: dict):
     # вставленные данные (напр. вернут исходное число элементов/значений).
     body = dir_cfg.get("body")
     if body is not None:
-        return (data != body), body
+        return (data != body), body, ["__body__"] if data != body else []
     changed = False
+    changed_paths = []
     if apply_rules(
         data, dir_cfg.get("set_keys", {}), dir_cfg.get("replace_values", {})
     ):
         changed = True
     # точечные подмены по пути — после рекурсивных, чтобы иметь приоритет
-    if apply_paths(data, dir_cfg.get("set_paths", {})):
+    paths_changed, paths = apply_paths(data, dir_cfg.get("set_paths", {}))
+    if paths_changed:
         changed = True
-    return changed, data
+        changed_paths.extend(paths)
+    return changed, data, changed_paths
 
 
 class Interceptor:
@@ -220,7 +226,7 @@ class Interceptor:
         return None
 
     async def _push_log(self, socket, url, changed, before, after,
-                        event="message", kind="ws") -> None:
+                        event="message", kind="ws", changed_paths=None) -> None:
         try:
             await asyncio.to_thread(
                 _http_post_json,
@@ -233,6 +239,7 @@ class Interceptor:
                     "after_json": after if changed else None,
                     "event": event,
                     "kind": kind,
+                    "changed_paths": changed_paths,
                 },
             )
         except Exception as exc:
@@ -278,7 +285,8 @@ class Interceptor:
 
         cfg = rules.get(socket, {})
         # WS: сервер→клиент — читаем букет response
-        changed, data = apply_direction(data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(
+            data, cfg.get("response", {}))
         after_text = None
         if changed:
             after_text = json.dumps(
@@ -288,7 +296,8 @@ class Interceptor:
         else:
             logger.info("[%s] без изменений", socket)
 
-        await self._push_log(socket, url, changed, raw, after_text, kind="ws")
+        await self._push_log(socket, url, changed, raw, after_text, kind="ws",
+                             changed_paths=changed_paths)
 
     # ---------------------------------------------------------------
     # HTTP-хуки: перехват тела запроса и ответа (JSON)
@@ -315,7 +324,8 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data = apply_direction(data, cfg.get("request", {}))
+        changed, data, changed_paths = apply_direction(
+            data, cfg.get("request", {}))
         after_text = None
         if changed:
             after_text = json.dumps(
@@ -323,7 +333,8 @@ class Interceptor:
             flow.request.text = after_text
             logger.info("[%s] request изменён", socket)
         await self._push_log(
-            socket, url, changed, raw, after_text, event="request", kind="http")
+            socket, url, changed, raw, after_text, event="request", kind="http",
+            changed_paths=changed_paths)
 
     async def response(self, flow: http.HTTPFlow):
         if self._is_ws_handshake(flow):
@@ -345,7 +356,8 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data = apply_direction(data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(
+            data, cfg.get("response", {}))
         after_text = None
         if changed:
             after_text = json.dumps(
@@ -353,7 +365,8 @@ class Interceptor:
             flow.response.text = after_text
             logger.info("[%s] response изменён", socket)
         await self._push_log(
-            socket, url, changed, raw, after_text, event="response", kind="http")
+            socket, url, changed, raw, after_text, event="response", kind="http",
+            changed_paths=changed_paths)
 
 
 addons = [Interceptor()]

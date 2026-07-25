@@ -42,7 +42,3 @@ data/
 # Временные файлы
 *.log
 *.tmp
-
-
-__pycache__/
-*.pyc

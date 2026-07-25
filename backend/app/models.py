@@ -40,6 +40,8 @@ class RuleUpdate(BaseModel):
 class Rule(RuleBase):
     id: int
     created_at: str
+    match_count: int = 0
+    last_match_at: Optional[str] = None
 
 
 class Setting(BaseModel):
@@ -77,6 +79,8 @@ class LogIn(BaseModel):
     event: str = "message"
     # тип трафика: "ws" | "http"
     kind: str = "ws"
+    # пути, которые были изменены правилами (для диагностики S4-1)
+    changed_paths: Optional[list[str]] = None
 
 
 class LogOut(LogIn):

@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS rules (
     direction   TEXT NOT NULL DEFAULT 'both'
                 CHECK (direction IN ('request', 'response', 'both')),
     enabled     INTEGER NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    match_count INTEGER NOT NULL DEFAULT 0,
+    last_match_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -180,6 +182,16 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
             DROP TABLE rules_old;
             """
         )
+
+    # rules: match_count / last_match_at for diagnostics (S4-1)
+    cur = await conn.execute("PRAGMA table_info(rules)")
+    rcols = {row[1] for row in await cur.fetchall()}
+    if "match_count" not in rcols:
+        await conn.execute(
+            "ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "last_match_at" not in rcols:
+        await conn.execute("ALTER TABLE rules ADD COLUMN last_match_at TEXT")
 
 
 async def init_db() -> None:

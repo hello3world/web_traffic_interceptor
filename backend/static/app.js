@@ -28,6 +28,7 @@ const state = {
   messagesData: [],
   targets: [],       // список целей (объекты settings)
   targetsByName: {}, // имя -> объект цели
+  genAllFields: false, // режим генерации правил: false — только изменённые поля
 };
 
 // Цвет бейджа для имени цели (стабильно по индексу в списке).
@@ -85,22 +86,35 @@ function prettyJSON(str) {
   }
 }
 
+// Skeleton-заглушки для загрузки (X-5)
+function skeletonRows(n = 3) {
+  let html = "";
+  for (let i = 0; i < n; i++) html += `<div class="skeleton h-10 w-full mb-2"></div>`;
+  return html;
+}
+
 // ---------------------------------------------------------------------------
 // Вкладки
 // ---------------------------------------------------------------------------
 function setTab(name) {
-  localStorage.setItem("wti_tab", name);  // запоминаем вкладку между перезагрузками
+  // Совместимость со старыми значениями localStorage
+  if (name === "logs") name = "traffic";
+  if (name === "messages") name = "templates";
+  localStorage.setItem("wti_tab", name);
   document.querySelectorAll(".tab-btn").forEach((b) => {
     const active = b.dataset.tab === name;
     b.classList.toggle("bg-panel2", active);
     b.classList.toggle("text-white", active);
     b.classList.toggle("text-slate-400", !active);
   });
-  $("#tab-logs").classList.toggle("hidden", name !== "logs");
+  $("#tab-traffic").classList.toggle("hidden", name !== "traffic");
+  $("#tab-targets").classList.toggle("hidden", name !== "targets");
   $("#tab-rules").classList.toggle("hidden", name !== "rules");
-  $("#tab-messages").classList.toggle("hidden", name !== "messages");
+  $("#tab-templates").classList.toggle("hidden", name !== "templates");
+  if (name === "traffic") renderTrafficRail();
+  if (name === "targets") loadTargetsView();
   if (name === "rules") loadRules();
-  if (name === "messages") loadMessages();
+  if (name === "templates") loadMessages();
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +144,7 @@ function renderLogs() {
 function appendLog(log) {
   state.logs.unshift(log);
   if (state.logs.length > state.maxLogs) state.logs.pop();
+  scheduleRailUpdate();
   if (state.paused) return;
   if (!logMatchesFilters(log)) return;
   $("#logEmpty").classList.add("hidden");
@@ -169,6 +184,18 @@ function logCard(log) {
     body.appendChild(diffBlock(t("log.message"), log.before_json || log.after_json, "text-slate-300"));
   }
 
+  // «Подмена из сообщения»: создание шаблона из перехваченного кадра одним кликом (S2-1)
+  const hasJson = !!(log.before_json || log.after_json);
+  const isOverridable = kind === "ws" || log.event === "response";
+  if (hasJson && isOverridable) {
+    const btnBar = el("div", "px-3 py-2 border-t border-edge");
+    const btn = el("button", "text-xs px-2 py-1 rounded bg-fuchsia-600/20 border border-fuchsia-500/50 text-fuchsia-300 hover:bg-fuchsia-600/30");
+    btn.textContent = t("log.overrideFromMsg");
+    btn.addEventListener("click", (e) => { e.stopPropagation(); overrideFromLog(log); });
+    btnBar.appendChild(btn);
+    body.appendChild(btnBar);
+  }
+
   head.addEventListener("click", () => body.classList.toggle("hidden"));
   card.appendChild(head);
   card.appendChild(body);
@@ -188,8 +215,63 @@ function connCard(log) {
     <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
     <span class="text-xs ${isOpen ? "text-emerald-300" : "text-slate-400"}">${esc(isOpen ? t("conn.open") : t("conn.close"))}</span>
     ${known ? "" : `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs">${esc(t("conn.noRules"))}</span>`}
-    <span class="ml-auto text-xs text-slate-400 font-mono truncate max-w-[60%]">${esc(log.url || "")}</span>`;
+    <span class="ml-auto text-xs text-slate-400 font-mono truncate max-w-[50%]">${esc(log.url || "")}</span>`;
+  // «↗ Создать цель» для нераспознанных соединений (S1-1)
+  if (!known && log.url) {
+    const btn = el("button", "text-xs px-2 py-0.5 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30");
+    btn.textContent = t("conn.createTarget");
+    btn.addEventListener("click", () => createTargetFromConn(log));
+    card.appendChild(btn);
+  }
   return card;
+}
+
+// Создать шаблон из перехваченного сообщения → открыть редактор (S2-1).
+async function overrideFromLog(log) {
+  const kind = log.kind || "ws";
+  const jsonStr = log.before_json || log.after_json;
+  if (!jsonStr) return;
+  const name = `${log.socket} · ${(log.ts || "").replace("T", " ").split(".")[0]}`;
+  const direction = kind === "http" ? "response" : "both";
+  const msgKind = kind === "http" ? "http" : "websocket";
+  try {
+    const saved = await api("/api/messages", {
+      method: "POST",
+      body: JSON.stringify({
+        name, socket: log.socket, raw_json: jsonStr, edited_json: jsonStr,
+        kind: msgKind, direction,
+      }),
+    });
+    toast(t("log.overrideCreated"));
+    setTab("templates");
+    loadMessageIntoEditor(saved);
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+// Создать цель из URL соединения (S1-1).
+function createTargetFromConn(log) {
+  const url = log.url || "";
+  let urlMatch = url;
+  let kind = "ws";
+  try {
+    const u = new URL(url);
+    urlMatch = (u.pathname || "/") + (u.search || "");
+    kind = u.protocol === "wss:" || u.protocol === "ws:" ? "ws" : "http";
+  } catch { /* fallback to raw URL */ }
+  setTab("targets");
+  $("#newTargetForm").classList.remove("hidden");
+  $("#ntUrl").value = urlMatch;
+  $("#ntKind").value = kind;
+  $("#ntMethodWrap").classList.toggle("hidden", kind !== "http");
+  $("#ntMethodWrap").classList.toggle("flex", kind === "http");
+  try {
+    const u = new URL(url);
+    $("#ntName").value = u.hostname || "";
+  } catch {
+    $("#ntName").value = log.socket || "";
+  }
 }
 
 function diffBlock(title, json, cls) {
@@ -206,6 +288,7 @@ async function loadInitialLogs() {
     const logs = await api("/api/logs?limit=200");
     state.logs = logs;
     renderLogs();
+    renderTrafficRail();
   } catch (e) {
     console.error(e);
   }
@@ -242,6 +325,86 @@ function setWsStatus(connected) {
 }
 
 // ---------------------------------------------------------------------------
+// ТРАФИК: левая панель со статусами целей (client-side derived from state.logs)
+// ---------------------------------------------------------------------------
+function relativeTime(ts) {
+  if (!ts) return "";
+  const now = Date.now();
+  const then = new Date(ts.replace(" ", "T") + "Z").getTime();
+  const diff = Math.max(0, Math.floor((now - then) / 1000));
+  if (diff < 5) return t("traffic.now");
+  if (diff < 60) return t("traffic.secsAgo", { n: diff });
+  if (diff < 3600) return t("traffic.minsAgo", { n: Math.floor(diff / 60) });
+  return t("traffic.hoursAgo", { n: Math.floor(diff / 3600) });
+}
+
+function targetStatus(socket) {
+  let msgCount = 0;
+  let lastTs = null;
+  let connected = false;
+  for (const log of state.logs) {
+    if (log.socket !== socket) continue;
+    if (log.event === "connect") connected = true;
+    else if (log.event === "disconnect") connected = false;
+    else {
+      msgCount++;
+      if (!lastTs || log.ts > lastTs) lastTs = log.ts;
+    }
+  }
+  return { connected, msgCount, lastTs };
+}
+
+let _railThrottle = null;
+function scheduleRailUpdate() {
+  if (_railThrottle) return;
+  _railThrottle = setTimeout(() => {
+    _railThrottle = null;
+    const active = localStorage.getItem("wti_tab");
+    if (active === "traffic") renderTrafficRail();
+  }, 1000);
+}
+
+function renderTrafficRail() {
+  const rail = $("#trafficRail");
+  if (!rail) return;
+  if (!state.targets.length) {
+    rail.innerHTML = `<div class="text-xs text-slate-500 py-2">${esc(t("traffic.noTargets"))}</div>`;
+    return;
+  }
+  rail.innerHTML = "";
+  const allBtn = el("button", "w-full text-left px-2 py-1.5 rounded text-xs text-slate-400 hover:bg-panel2 hover:text-slate-200");
+  allBtn.textContent = t("traffic.allTargetsRail");
+  allBtn.addEventListener("click", () => {
+    state.filters.socket = "";
+    const flt = $("#fltSocket");
+    if (flt) flt.value = "";
+    renderLogs();
+    renderTrafficRail();
+  });
+  rail.appendChild(allBtn);
+  for (const tgt of state.targets) {
+    const st = targetStatus(tgt.socket);
+    const kindCls = KIND_BADGE[tgt.kind || "ws"] || KIND_BADGE.ws;
+    const isActive = state.filters.socket === tgt.socket;
+    const item = el("button", `w-full text-left px-2 py-1.5 rounded text-xs flex items-center gap-2 hover:bg-panel2 ${isActive ? "bg-panel2" : ""}`);
+    item.innerHTML = `
+      <span class="w-2 h-2 rounded-full ${st.connected ? "bg-emerald-500" : "bg-slate-600"}"></span>
+      <span class="px-1 py-0.5 rounded border text-[10px] font-medium ${kindCls}">${esc(KIND_LABEL[tgt.kind || "ws"] || "WS")}</span>
+      <span class="truncate flex-1 ${isActive ? "text-white" : "text-slate-300"}">${esc(tgt.socket)}</span>
+      <span class="text-slate-500 text-[10px] tabular-nums">${st.msgCount > 0 ? st.msgCount : ""}</span>`;
+    item.title = `${st.connected ? t("traffic.connected") : t("traffic.disconnected")} · ${st.msgCount} · ${st.lastTs ? relativeTime(st.lastTs) : ""}`;
+    item.addEventListener("click", () => {
+      state.filters.socket = tgt.socket;
+      const flt = $("#fltSocket");
+      if (flt) flt.value = tgt.socket;
+      renderLogs();
+      renderTrafficRail();
+    });
+    rail.appendChild(item);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // ПРАВИЛА и НАСТРОЙКИ
 // ---------------------------------------------------------------------------
 // Загрузить цели (settings) и заполнить все выпадающие списки.
@@ -255,6 +418,7 @@ async function loadTargets() {
       state.ruleSocket = targets.length ? targets[0].socket : "";
     }
     fillTargetSelects();
+    renderTrafficRail();
   } catch (e) {
     console.error(e);
   }
@@ -277,7 +441,7 @@ function fillTargetSelects() {
 
 async function loadRules() {
   const panel = $("#socketsPanel");
-  panel.innerHTML = `<div class="text-slate-500 text-sm">${esc(t("tpl.loading"))}</div>`;
+  panel.innerHTML = skeletonRows(3);
   try {
     const [rules, messages] = await Promise.all([
       api("/api/rules"),
@@ -288,7 +452,7 @@ async function loadRules() {
     state.messagesData = messages;
     renderRulesForSocket();
   } catch (e) {
-    panel.innerHTML = `<div class="text-red-400 text-sm">${esc(t("common.loadError", { err: e.message }))}</div>`;
+    panel.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadRules()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
   }
 }
 
@@ -303,9 +467,8 @@ function renderRulesForSocket() {
     return;
   }
   panel.appendChild(
-    socketCard(
+    rulesCard(
       socket,
-      state.settingsMap[socket],
       state.rulesData.filter((r) => r.socket === socket)
     )
   );
@@ -353,7 +516,7 @@ async function ruleMsgGenerate() {
       body: JSON.stringify({ edited_json: JSON.stringify(ruleEditor.current) }),
     });
     // Шаблон целиком → правила (all=true): правило создаётся даже без правок.
-    const res = await api(`/api/messages/${m.id}/generate-rules?all=true`, { method: "POST" });
+    const res = await api(`/api/messages/${m.id}/generate-rules?all=${state.genAllFields}`, { method: "POST" });
     if (res.created > 0) toast(t("gen.created", { n: res.created }));
     else toast(t("gen.noChanges"), "info");
     loadRules();  // обновить список правил выбранного сокета
@@ -406,30 +569,30 @@ async function ruleMsgBody() {
   }
 }
 
-function socketCard(socket, setting, rules) {
-  const kind = (setting && setting.kind) || "ws";
-  const isEnabled = !!(setting && setting.enabled);
+// --- Вкладка «Цели»: карточка цели (управление настройками) ---
+function targetCard(setting, rules) {
+  const socket = setting.socket;
+  const kind = setting.kind || "ws";
+  const isEnabled = !!setting.enabled;
   const badge = nameBadge(socket);
   const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
   const card = el("div", "bg-panel border border-edge rounded-lg");
 
-  // Метод актуален только для HTTP.
   const methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
   const methodField = kind === "http"
     ? `<label class="flex items-center gap-2 text-sm text-slate-400">${esc(t("rules.methodLabel"))}
          <select data-method="${esc(socket)}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200">
-           ${methods.map((mm) => `<option value="${mm}" ${(setting?.method || "") === mm ? "selected" : ""}>${mm || esc(t("rules.any"))}</option>`).join("")}
+           ${methods.map((mm) => `<option value="${mm}" ${(setting.method || "") === mm ? "selected" : ""}>${mm || esc(t("rules.any"))}</option>`).join("")}
          </select></label>`
     : "";
 
-  // Заголовок + настройка URL
   const head = el("div", "flex flex-wrap items-center gap-3 px-4 py-3 border-b border-edge");
   head.innerHTML = `
     <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
     <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
     <label class="flex items-center gap-2 text-sm text-slate-400">
       ${esc(t("rules.urlContainsLabel"))}
-      <input data-url="${esc(socket)}" value="${esc(setting?.url_match || "")}"
+      <input data-url="${esc(socket)}" value="${esc(setting.url_match || "")}"
              class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-40 text-slate-200" />
     </label>
     ${methodField}
@@ -437,6 +600,8 @@ function socketCard(socket, setting, rules) {
       ? `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30">${esc(t("rules.disableSub"))}</button>`
       : `<button data-toggleenabled="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30">${esc(t("rules.enableSub"))}</button>`}
     <div class="ml-auto flex items-center gap-2">
+      <span class="text-xs text-slate-500">${esc(t("targets.ruleCount", { n: rules.length }))}</span>
+      <button data-openrules="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("targets.openRules"))}</button>
       <button data-savesetting="${esc(socket)}" class="text-sm px-3 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rules.save"))}</button>
       <button data-deltarget="${esc(socket)}" class="text-sm px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
     </div>`;
@@ -455,13 +620,12 @@ function socketCard(socket, setting, rules) {
         body: JSON.stringify(body),
       });
       toast(t("rules.settingsSaved", { name: socket }));
-      loadTargets();
+      loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
     }
   });
 
-  // Кнопка вкл/выкл подмены (с подтверждением).
   head.querySelector(`[data-toggleenabled="${cssEsc(socket)}"]`).addEventListener("click", async () => {
     const confirmMsg = isEnabled
       ? t("rules.disableConfirm", { name: socket })
@@ -475,7 +639,7 @@ function socketCard(socket, setting, rules) {
       toast(isEnabled
         ? t("rules.subDisabled", { name: socket })
         : t("rules.subEnabled", { name: socket }));
-      loadRules();
+      loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
     }
@@ -487,24 +651,152 @@ function socketCard(socket, setting, rules) {
       await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
       state.ruleSocket = "";
       toast(t("rules.targetDeleted", { name: socket }));
-      loadRules();
+      loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
     }
   });
 
-  // Список правил
-  const body = el("div", "p-4 space-y-2");
-  if (rules.length === 0) body.appendChild(el("div", "text-slate-500 text-sm", "Правил пока нет."));
-  for (const r of rules) body.appendChild(ruleRow(r));
+  head.querySelector(`[data-openrules="${cssEsc(socket)}"]`).addEventListener("click", () => {
+    state.ruleSocket = socket;
+    setTab("rules");
+  });
 
-  // Форма добавления
-  body.appendChild(addRuleForm(socket, kind));
-  card.appendChild(body);
   return card;
 }
 
-function ruleRow(rule) {
+// --- Проверка конфликта: set_body перекрывает set_path (X-2) ---
+function isOverridden(rule, allRules) {
+  if (rule.rule_type !== "set_path" || !rule.enabled) return false;
+  const dirsOverlap = (d1, d2) => d1 === "both" || d2 === "both" || d1 === d2;
+  return allRules.some(r =>
+    r.rule_type === "set_body" && r.enabled && r.socket === rule.socket && dirsOverlap(r.direction, rule.direction)
+  );
+}
+
+// --- Вкладка «Правила»: карточка со списком правил и формой добавления ---
+function rulesCard(socket, rules) {
+  const setting = state.settingsMap[socket];
+  const kind = (setting && setting.kind) || "ws";
+  const card = el("div", "bg-panel border border-edge rounded-lg");
+  const content = el("div", "p-4 space-y-2");
+
+  // Конфликт set_body → set_path (X-2)
+  const overriddenRules = rules.filter(r => isOverridden(r, rules));
+  if (overriddenRules.length > 0) {
+    const banner = el("div", "flex flex-wrap items-center gap-2 bg-amber-500/10 border border-amber-500/40 rounded-md px-3 py-2 text-sm");
+    banner.innerHTML = `
+      <span class="text-amber-300" title="${esc(t("rule.conflictHint"))}">${esc(t("rule.conflictWarning"))}</span>
+      <button data-disableoverridden class="ml-auto text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30">${esc(t("rule.disableOverridden"))}</button>`;
+    banner.querySelector("[data-disableoverridden]").addEventListener("click", async () => {
+      try {
+        await Promise.all(overriddenRules.map(r =>
+          api(`/api/rules/${r.id}`, { method: "PUT", body: JSON.stringify({ enabled: false }) })
+        ));
+        toast(t("rule.overriddenDisabled"));
+        loadRules();
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    });
+    content.appendChild(banner);
+  }
+
+  // Массовые действия (X-4)
+  if (rules.length > 0) {
+    const bulkBar = el("div", "flex items-center gap-2 pb-2 border-b border-edge");
+    bulkBar.innerHTML = `
+      <label class="flex items-center gap-1 text-xs text-slate-400 cursor-pointer">
+        <input type="checkbox" class="accent-emerald-500 rule-select-all" /> ${esc(t("rule.selectAll"))}
+      </label>
+      <button data-bulk-enable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rule.bulkEnable"))}</button>
+      <button data-bulk-disable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-amber-500 hover:text-amber-300">${esc(t("rule.bulkDisable"))}</button>
+      <button data-bulk-delete class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">${esc(t("rule.bulkDelete"))}</button>`;
+
+    const selectAllChk = bulkBar.querySelector(".rule-select-all");
+    selectAllChk.addEventListener("change", () => {
+      content.querySelectorAll(".rule-select-chk").forEach(chk => { chk.checked = selectAllChk.checked; });
+    });
+
+    function getSelectedIds() {
+      return Array.from(content.querySelectorAll(".rule-select-chk:checked")).map(chk => Number(chk.dataset.ruleId));
+    }
+
+    bulkBar.querySelector("[data-bulk-enable]").addEventListener("click", async () => {
+      const ids = getSelectedIds();
+      if (!ids.length) return;
+      try {
+        await Promise.all(ids.map(id =>
+          api(`/api/rules/${id}`, { method: "PUT", body: JSON.stringify({ enabled: true }) })
+        ));
+        toast(t("rule.bulkEnabled", { n: ids.length }));
+        loadRules();
+      } catch (e) { toast(e.message, "err"); }
+    });
+
+    bulkBar.querySelector("[data-bulk-disable]").addEventListener("click", async () => {
+      const ids = getSelectedIds();
+      if (!ids.length) return;
+      try {
+        await Promise.all(ids.map(id =>
+          api(`/api/rules/${id}`, { method: "PUT", body: JSON.stringify({ enabled: false }) })
+        ));
+        toast(t("rule.bulkDisabled", { n: ids.length }));
+        loadRules();
+      } catch (e) { toast(e.message, "err"); }
+    });
+
+    bulkBar.querySelector("[data-bulk-delete]").addEventListener("click", async () => {
+      const ids = getSelectedIds();
+      if (!ids.length) return;
+      if (!confirm(t("rule.bulkDeleteConfirm", { n: ids.length }))) return;
+      try {
+        await Promise.all(ids.map(id =>
+          api(`/api/rules/${id}`, { method: "DELETE" })
+        ));
+        toast(t("rule.bulkDeleted", { n: ids.length }));
+        loadRules();
+      } catch (e) { toast(e.message, "err"); }
+    });
+
+    content.appendChild(bulkBar);
+  }
+
+  if (rules.length === 0) {
+    const emptyDiv = el("div", "text-slate-500 text-sm space-y-1");
+    emptyDiv.innerHTML = `<div>${esc(t("empty.noRules"))}</div><div class="text-xs text-slate-600">${esc(t("empty.noRulesHint"))}</div>`;
+    content.appendChild(emptyDiv);
+  }
+  for (const r of rules) content.appendChild(ruleRow(r, isOverridden(r, rules)));
+  content.appendChild(addRuleForm(socket, kind));
+  card.appendChild(content);
+  return card;
+}
+
+// --- Вкладка «Цели»: загрузка и отрисовка всех целей ---
+async function loadTargetsView() {
+  const panel = $("#targetsPanel");
+  if (!panel) return;
+  panel.innerHTML = skeletonRows(2);
+  try {
+    await loadTargets();
+    const rules = await api("/api/rules");
+    state.rulesData = rules;
+    panel.innerHTML = "";
+    if (!state.targets.length) {
+      panel.innerHTML = `<div class="text-slate-500 text-sm space-y-1"><div>${esc(t("empty.noTargets"))}</div><div class="text-xs text-slate-600">${esc(t("empty.noTargetsHint"))}</div></div>`;
+      return;
+    }
+    for (const tgt of state.targets) {
+      const tgtRules = rules.filter((r) => r.socket === tgt.socket);
+      panel.appendChild(targetCard(tgt, tgtRules));
+    }
+  } catch (e) {
+    panel.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadTargetsView()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
+  }
+}
+
+function ruleRow(rule, overridden) {
   const row = el("div", "flex flex-wrap items-center gap-2 bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
   const rt = rule.rule_type;
   let tag, descr;
@@ -516,9 +808,11 @@ function ruleRow(rule) {
     descr = `путь <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   } else if (rt === "set_body") {
     tag = "set_body";
-    const preview = String(rule.new_value || "");
-    const short = preview.length > 80 ? preview.slice(0, 80) + "…" : preview;
-    descr = `${esc(t("rule.bodyDescr"))} <b class="text-emerald-300 font-mono">${esc(short)}</b>`;
+    // Pretty-print set_body preview (Phase 6)
+    const pretty = prettyJSON(String(rule.new_value || ""));
+    const firstLine = pretty.split("\n")[0];
+    const short = firstLine.length > 80 ? firstLine.slice(0, 80) + "…" : firstLine;
+    descr = `${esc(t("rule.bodyDescr"))} <code class="text-emerald-300 font-mono text-xs bg-slate-900/50 rounded px-1.5 py-0.5" title="${esc(pretty)}">${esc(short)}</code>`;
   } else {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
@@ -529,11 +823,35 @@ function ruleRow(rule) {
   const dirBadge = isHttp
     ? `<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs">${esc(dirLabels[dir] || dir)}</span>`
     : "";
+  // Конфликт-бейдж (X-2)
+  const conflictBadge = overridden
+    ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs" title="${esc(t("rule.conflictHint"))}">${esc(t("rule.overridden"))}</span>`
+    : "";
+  // Диагностика (S4-1): статус правила на основе match_count
+  let statusBadge = "";
+  if (!rule.enabled) {
+    statusBadge = `<span class="px-1.5 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs">${esc(t("rule.disabledBadge"))}</span>`;
+  } else if (overridden) {
+    // перекрытые правила не показывают счётчик совпадений
+  } else if (rule.match_count > 0) {
+    const lastMatch = rule.last_match_at ? relativeTime(rule.last_match_at) : "";
+    statusBadge = `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs">● ${rule.match_count} ${esc(t("rule.matches"))}${lastMatch ? " · " + esc(lastMatch) : ""}</span>`;
+  } else {
+    const hasTraffic = state.logs.some(l => l.socket === rule.socket && l.event !== "connect" && l.event !== "disconnect");
+    if (hasTraffic) {
+      statusBadge = `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs" title="${esc(t("rule.whyUnchanged"))}">${esc(t("rule.noMatches"))}</span>`;
+    } else {
+      statusBadge = `<span class="px-1.5 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs">${esc(t("rule.activeBadge"))}</span>`;
+    }
+  }
   row.innerHTML = `
+    <input type="checkbox" class="accent-emerald-500 rule-select-chk" data-rule-id="${rule.id}" />
     <span class="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-300 text-xs">${tag}</span>
     ${dirBadge}
     <span>${descr}</span>
     <span class="text-xs text-slate-500">(${esc(rule.value_type)})</span>
+    ${conflictBadge}
+    ${statusBadge}
     <label class="flex items-center gap-1 ml-auto text-xs text-slate-400 cursor-pointer">
       <input type="checkbox" class="accent-emerald-500" ${rule.enabled ? "checked" : ""} data-toggle="${rule.id}" /> ${esc(t("rule.on"))}
     </label>
@@ -572,58 +890,109 @@ function addRuleForm(socket, kind = "ws") {
        </div>`
     : "";
   form.innerHTML = `
-    <div>
-      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.type"))}</label>
-      <select name="rule_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
-        <option value="set_key">${esc(t("form.setKeyOpt"))}</option>
-        <option value="replace_value">${esc(t("form.replaceOpt"))}</option>
-      </select>
+    <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 self-center">${esc(t("form.advanced"))}</button>
+    <div data-adv-fields class="hidden flex flex-wrap items-end gap-2">
+      <div>
+        <label class="block text-xs text-slate-500 mb-1">${esc(t("form.type"))}</label>
+        <select name="rule_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
+          <option value="set_path">${esc(t("form.setPathOpt"))}</option>
+          <option value="set_key">${esc(t("form.setKeyOpt"))}</option>
+          <option value="replace_value">${esc(t("form.replaceOpt"))}</option>
+          <option value="set_body">${esc(t("form.setBodyOpt"))}</option>
+        </select>
+      </div>
+      <div data-vtwrap>
+        <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
+        <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
+          <option value="string">string</option>
+          <option value="number">number</option>
+          <option value="boolean">boolean</option>
+          <option value="json">json</option>
+        </select>
+      </div>
+      ${dirField}
     </div>
-    <div>
-      <label class="block text-xs text-slate-500 mb-1" data-lbl>${esc(t("form.key"))}</label>
-      <input name="match" placeholder="status" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
+    <div data-matchwrap>
+      <label class="block text-xs text-slate-500 mb-1" data-lbl>${esc(t("form.path"))}</label>
+      <input name="match" placeholder="${esc(t("form.pathPh"))}" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
-    <div>
+    <div data-valwrap>
       <label class="block text-xs text-slate-500 mb-1">${esc(t("form.newValue"))}</label>
       <input name="new_value" placeholder="online" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-32" />
     </div>
-    <div>
-      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
-      <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
-        <option value="string">string</option>
-        <option value="number">number</option>
-        <option value="boolean">boolean</option>
-        <option value="json">json</option>
-      </select>
+    <div data-bodywrap class="hidden">
+      <label class="block text-xs text-slate-500 mb-1">${esc(t("form.bodyJson"))}</label>
+      <textarea name="body_value" rows="2" placeholder='{"status":"online"}' class="bg-panel border border-edge rounded px-2 py-1.5 text-sm w-48 font-mono text-slate-200"></textarea>
     </div>
-    ${dirField}
     <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(t("form.add"))}</button>`;
 
   const typeSel = form.querySelector('[name="rule_type"]');
   const lbl = form.querySelector("[data-lbl]");
-  typeSel.addEventListener("change", () => {
-    lbl.textContent = typeSel.value === "set_key" ? t("form.key") : t("form.searchValue");
-    form.querySelector('[name="match"]').placeholder = typeSel.value === "set_key" ? "status" : "online";
+  const matchWrap = form.querySelector("[data-matchwrap]");
+  const valWrap = form.querySelector("[data-valwrap]");
+  const bodyWrap = form.querySelector("[data-bodywrap]");
+  const vtWrap = form.querySelector("[data-vtwrap]");
+  const advFields = form.querySelector("[data-adv-fields]");
+  const advToggle = form.querySelector("[data-adv-toggle]");
+
+  // Progressive disclosure: toggle advanced fields (X-9)
+  advToggle.addEventListener("click", () => {
+    const hidden = advFields.classList.toggle("hidden");
+    advToggle.textContent = hidden ? t("form.advanced") : t("form.advancedOpen");
   });
+
+  function syncFormType() {
+    const rt = typeSel.value;
+    if (rt === "set_body") {
+      matchWrap.classList.add("hidden");
+      valWrap.classList.add("hidden");
+      vtWrap.classList.add("hidden");
+      bodyWrap.classList.remove("hidden");
+    } else {
+      matchWrap.classList.remove("hidden");
+      valWrap.classList.remove("hidden");
+      vtWrap.classList.remove("hidden");
+      bodyWrap.classList.add("hidden");
+      if (rt === "set_key") {
+        lbl.textContent = t("form.key");
+        form.querySelector('[name="match"]').placeholder = "status";
+      } else if (rt === "set_path") {
+        lbl.textContent = t("form.path");
+        form.querySelector('[name="match"]').placeholder = t("form.pathPh");
+      } else {
+        lbl.textContent = t("form.searchValue");
+        form.querySelector('[name="match"]').placeholder = "online";
+      }
+    }
+  }
+  typeSel.addEventListener("change", syncFormType);
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
     const ruleType = fd.get("rule_type");
-    const match = fd.get("match").trim();
-    const payload = {
-      socket,
-      rule_type: ruleType,
-      match_key: ruleType === "set_key" ? match : null,
-      match_value: ruleType === "replace_value" ? match : null,
-      new_value: fd.get("new_value"),
-      value_type: fd.get("value_type"),
-      direction: fd.get("direction") || "both",
-      enabled: true,
-    };
-    if (!match || payload.new_value === "") {
-      toast(t("rule.fillFields"), "err");
-      return;
+    const direction = fd.get("direction") || "both";
+    let payload;
+    if (ruleType === "set_body") {
+      const bodyStr = (fd.get("body_value") || "").trim();
+      if (!bodyStr) { toast(t("rule.fillFields"), "err"); return; }
+      try { JSON.parse(bodyStr); } catch (err) {
+        toast(t("rule.badJson", { err: err.message }), "err"); return;
+      }
+      payload = {
+        socket, rule_type: "set_body", match_key: null, match_value: null,
+        new_value: bodyStr, value_type: "json", direction, enabled: true,
+      };
+    } else {
+      const match = (fd.get("match") || "").trim();
+      const newVal = fd.get("new_value");
+      if (!match || newVal === "") { toast(t("rule.fillFields"), "err"); return; }
+      payload = {
+        socket, rule_type: ruleType,
+        match_key: ruleType === "set_key" || ruleType === "set_path" ? match : null,
+        match_value: ruleType === "replace_value" ? match : null,
+        new_value: newVal, value_type: fd.get("value_type"), direction, enabled: true,
+      };
     }
     try {
       await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
@@ -714,7 +1083,16 @@ function setCountLabel(ed, countEl) {
   countEl.textContent = n ? t("fields.changedCount", { n }) : t("fields.noChanges");
 }
 
-function applyFieldEdit(ed, path, type, rawStr, input, countEl) {
+// --- Дерево JSON: сворачиваемое, с подсветкой типов и inline-редактированием ---
+
+function _treeTypeClass(v) {
+  if (v === null || v === undefined) return "text-slate-500";
+  if (typeof v === "boolean") return "text-violet-300";
+  if (typeof v === "number") return "text-sky-300";
+  return "text-amber-300";
+}
+
+function applyFieldEdit(ed, path, type, rawStr, input, countEl, diffHint, keySpan) {
   let value;
   if (type === "boolean") value = rawStr === "true";
   else if (type === "number") {
@@ -723,9 +1101,20 @@ function applyFieldEdit(ed, path, type, rawStr, input, countEl) {
   } else value = rawStr;
   setByPath(ed.current, path, value);
   const changed = String((ed.rawFlat || {})[path]) !== String(value);
-  input.classList.toggle("border-emerald-500", changed);
-  input.classList.toggle("text-emerald-300", changed);
-  input.classList.toggle("border-edge", !changed);
+  if (input.tagName === "SELECT") {
+    input.classList.toggle("border-emerald-500", changed);
+    input.classList.toggle("text-emerald-300", changed);
+    input.classList.toggle("border-edge", !changed);
+  } else {
+    input.classList.toggle("border-emerald-500", changed);
+    input.classList.toggle("text-emerald-300", changed);
+    input.classList.toggle("border-transparent", !changed);
+  }
+  if (diffHint) diffHint.textContent = changed ? `← ${String((ed.rawFlat || {})[path])}` : "";
+  if (keySpan) {
+    keySpan.classList.toggle("text-emerald-300", changed);
+    keySpan.classList.toggle("text-slate-400", !changed);
+  }
   setCountLabel(ed, countEl);
 }
 
@@ -734,40 +1123,103 @@ function renderFieldsInto(ed, container, countEl) {
   if (!ed.current) return;
   const rawFlat = ed.rawFlat || {};
   const curFlat = flatten(ed.current);
-  const paths = Object.keys(curFlat);
-  if (!paths.length) {
+  if (!Object.keys(curFlat).length) {
     container.appendChild(el("div", "text-slate-500 text-sm", t("fields.none")));
+    return;
   }
-  for (const path of paths) {
-    const val = curFlat[path];
-    const type = inferType(val);
-    const changed = String(rawFlat[path]) !== String(val);
-    const row = el("div", "flex items-center gap-2");
-    const label = el(
-      "span",
-      `font-mono text-xs truncate flex-1 min-w-0 ${changed ? "text-emerald-300" : "text-slate-400"}`,
-      esc(path)
-    );
-    label.title = path;
-    row.appendChild(label);
 
-    let input;
-    if (type === "boolean") {
-      input = el("select", "bg-panel2 border border-edge rounded px-2 py-1 text-xs w-40 text-slate-200");
-      input.innerHTML = `<option value="true">true</option><option value="false">false</option>`;
-      input.value = val ? "true" : "false";
+  // Тулбар: поиск по пути + развернуть/свернуть всё
+  const toolbar = el("div", "flex items-center gap-2 mb-2 flex-wrap");
+  const search = el("input", "bg-panel2 border border-edge rounded px-2 py-1 text-xs w-44 text-slate-200");
+  search.placeholder = t("tree.searchPh");
+  const expandAll = el("button", "text-xs text-slate-400 hover:text-slate-200 px-2 py-1 border border-edge rounded", t("tree.expandAll"));
+  const collapseAll = el("button", "text-xs text-slate-400 hover:text-slate-200 px-2 py-1 border border-edge rounded", t("tree.collapseAll"));
+  toolbar.append(search, expandAll, collapseAll);
+  container.appendChild(toolbar);
+
+  const treeWrap = el("div", "text-xs font-mono tree-wrap");
+  container.appendChild(treeWrap);
+  let collapsibles = [];
+
+  function buildNode(value, path, keyLabel, parent) {
+    const q = search.value.trim().toLowerCase();
+    const isObj = value && typeof value === "object";
+
+    if (isObj) {
+      const isArray = Array.isArray(value);
+      const childWrap = el("div", "pl-4 border-l border-edge/40");
+      let anyShown = false;
+      if (isArray) {
+        value.forEach((v, i) => { if (buildNode(v, `${path}[${i}]`, `[${i}]`, childWrap)) anyShown = true; });
+      } else {
+        for (const k of Object.keys(value)) {
+          const childPath = path ? `${path}.${k}` : k;
+          if (buildNode(value[k], childPath, k, childWrap)) anyShown = true;
+        }
+      }
+      const selfMatch = !q || keyLabel.toLowerCase().includes(q) || path.toLowerCase().includes(q);
+      if (!selfMatch && !anyShown) return false;
+
+      const count = isArray ? value.length : Object.keys(value).length;
+      const row = el("div", "flex items-center gap-1 leading-5");
+      const toggle = el("span", "cursor-pointer select-none text-slate-500 w-3 text-center inline-block hover:text-slate-300", "▼");
+      const labelEl = el("span", "text-slate-300", esc(keyLabel));
+      const summary = el("span", "text-slate-600", isArray ? `[${count}]` : `{${count}}`);
+      row.append(toggle, labelEl, summary);
+      toggle.addEventListener("click", () => {
+        const hidden = childWrap.classList.toggle("hidden");
+        toggle.textContent = hidden ? "▸" : "▼";
+      });
+      collapsibles.push({ toggle, childWrap });
+      parent.appendChild(row);
+      parent.appendChild(childWrap);
+      return true;
     } else {
-      input = el(
-        "input",
-        `bg-panel2 border rounded px-2 py-1 text-xs w-40 ${changed ? "border-emerald-500 text-emerald-300" : "border-edge text-slate-200"}`
-      );
-      input.value = val === null ? "null" : String(val);
+      // лист
+      const selfMatch = !q || path.toLowerCase().includes(q) || keyLabel.toLowerCase().includes(q);
+      if (!selfMatch) return false;
+      const orig = rawFlat[path];
+      const changed = String(orig) !== String(value);
+      const type = inferType(value);
+      const row = el("div", "flex items-center gap-1.5 leading-5 pl-4 leaf-row rounded px-1 -mx-1 hover:bg-panel2/40");
+      const keySpan = el("span", `select-none ${changed ? "text-emerald-300" : "text-slate-400"}`, esc(keyLabel));
+      keySpan.title = path;
+      let input;
+      if (type === "boolean") {
+        input = el("select", `bg-panel2 border rounded px-1 py-0.5 text-xs w-24 ${changed ? "border-emerald-500 text-emerald-300" : "border-edge"}`);
+        input.innerHTML = `<option value="true">true</option><option value="false">false</option>`;
+        input.value = value ? "true" : "false";
+      } else {
+        input = el("input", `bg-transparent border-b w-32 outline-none focus:border-sky-500 ${changed ? "border-emerald-500 text-emerald-300" : `border-transparent ${_treeTypeClass(value)}`}`);
+        input.value = value === null ? "null" : String(value);
+      }
+      const diffHint = el("span", "text-slate-600 text-[10px] whitespace-nowrap", changed ? `← ${String(orig)}` : "");
+      const handler = () => applyFieldEdit(ed, path, type, input.value, input, countEl, diffHint, keySpan);
+      input.addEventListener("input", handler);
+      input.addEventListener("change", handler);
+      row.append(keySpan, input, diffHint);
+      parent.appendChild(row);
+      return true;
     }
-    input.addEventListener("input", () => applyFieldEdit(ed, path, type, input.value, input, countEl));
-    input.addEventListener("change", () => applyFieldEdit(ed, path, type, input.value, input, countEl));
-    row.appendChild(input);
-    container.appendChild(row);
   }
+
+  function renderTree() {
+    treeWrap.innerHTML = "";
+    collapsibles = [];
+    if (ed.current && typeof ed.current === "object") {
+      if (Array.isArray(ed.current)) {
+        ed.current.forEach((v, i) => buildNode(v, `[${i}]`, `[${i}]`, treeWrap));
+      } else {
+        for (const k of Object.keys(ed.current)) buildNode(ed.current[k], k, k, treeWrap);
+      }
+    } else {
+      buildNode(ed.current, "", "value", treeWrap);
+    }
+  }
+  renderTree();
+  search.addEventListener("input", renderTree);
+  expandAll.addEventListener("click", () => collapsibles.forEach(({ toggle, childWrap }) => { toggle.textContent = "▼"; childWrap.classList.remove("hidden"); }));
+  collapseAll.addEventListener("click", () => collapsibles.forEach(({ toggle, childWrap }) => { toggle.textContent = "▸"; childWrap.classList.add("hidden"); }));
   setCountLabel(ed, countEl);
 }
 
@@ -853,7 +1305,7 @@ async function saveMessage() {
 async function genRulesForId(id) {
   try {
     // Шаблон целиком → правила (all=true): правило создаётся даже без правок.
-    const res = await api(`/api/messages/${id}/generate-rules?all=true`, { method: "POST" });
+    const res = await api(`/api/messages/${id}/generate-rules?all=${state.genAllFields}`, { method: "POST" });
     if (res.created > 0) toast(t("gen.created", { n: res.created }));
     else toast(t("gen.noChanges"), "info");
   } catch (e) {
@@ -933,7 +1385,7 @@ function msgCard(m) {
 
 async function loadMessages() {
   const list = $("#msgList");
-  list.innerHTML = `<div class="text-slate-500 text-sm">${esc(t("tpl.loading"))}</div>`;
+  list.innerHTML = skeletonRows(3);
   try {
     const msgs = await api("/api/messages");
     list.innerHTML = "";
@@ -943,7 +1395,7 @@ async function loadMessages() {
     }
     for (const m of msgs) list.appendChild(msgCard(m));
   } catch (e) {
-    list.innerHTML = `<div class="text-red-400 text-sm">${esc(t("common.loadError", { err: e.message }))}</div>`;
+    list.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadMessages()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
   }
 }
 
@@ -955,7 +1407,7 @@ function init() {
   document.querySelectorAll(".tab-btn").forEach((b) =>
     b.addEventListener("click", () => setTab(b.dataset.tab))
   );
-  setTab(localStorage.getItem("wti_tab") || "logs");  // восстанавливаем вкладку
+  setTab(localStorage.getItem("wti_tab") || "traffic");  // восстанавливаем вкладку
 
   // Переключатель языка (RU/EN) — настройка хранится в localStorage (i18n.js).
   const langBtn = $("#langToggle");
@@ -966,9 +1418,11 @@ function init() {
     if (state.wsConnected !== null) setWsStatus(state.wsConnected);
     $("#btnPause").innerHTML = state.paused ? t("logs.resume") : t("logs.pause");
     renderLogs();
-    const active = localStorage.getItem("wti_tab") || "logs";
+    const active = localStorage.getItem("wti_tab") || "traffic";
+    if (active === "traffic") renderTrafficRail();
+    if (active === "targets") loadTargetsView();
     if (active === "rules") loadRules();
-    if (active === "messages") loadMessages();
+    if (active === "templates") loadMessages();
   };
 
   $("#fltSocket").addEventListener("change", (e) => { state.filters.socket = e.target.value; renderLogs(); });
@@ -990,6 +1444,7 @@ function init() {
       await api("/api/logs", { method: "DELETE" });
       state.logs = [];
       renderLogs();
+      renderTrafficRail();
       toast(t("logs.cleared"));
     } catch (e) {
       toast(e.message, "err");
@@ -1002,6 +1457,14 @@ function init() {
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
   $("#msgBody").addEventListener("click", bodyRuleFromEditor);
+
+  // Режим генерации правил: только изменённые поля (по умолчанию) или все поля шаблона.
+  document.querySelectorAll(".gen-all-chk").forEach((c) =>
+    c.addEventListener("change", (e) => {
+      state.genAllFields = e.target.checked;
+      document.querySelectorAll(".gen-all-chk").forEach((x) => (x.checked = state.genAllFields));
+    })
+  );
 
   // Вкладка «Правила»: выбор цели и подтягивание сообщений
   $("#ruleSocket").addEventListener("change", (e) => {
@@ -1033,7 +1496,7 @@ function init() {
     const kind = $("#ntKind").value;
     const method = kind === "http" && $("#ntMethod").value ? $("#ntMethod").value : null;
     if (!socket || !url_match) {
-      toast("Укажите имя и URL-подстроку цели", "err");
+      toast(t("rules.enterNameUrl"), "err");
       return;
     }
     try {
@@ -1045,10 +1508,51 @@ function init() {
       $("#ntUrl").value = "";
       $("#newTargetForm").classList.add("hidden");
       state.ruleSocket = socket;
-      toast(`Цель «${socket}» создана`);
-      loadRules();
+      toast(t("rules.targetCreated", { name: socket }));
+      loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
+    }
+  });
+
+  // Горячие клавиши (X-8)
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target.tagName || "").toLowerCase();
+    const inInput = tag === "input" || tag === "textarea" || tag === "select";
+    // "/" — фокус на поиск логов
+    if (e.key === "/" && !inInput) {
+      e.preventDefault();
+      setTab("traffic");
+      const search = $("#fltSearch");
+      if (search) search.focus();
+    }
+    // Esc — закрыть редакторы/модальные окна
+    if (e.key === "Escape") {
+      const ruleEd = $("#ruleMsgEditor");
+      if (ruleEd && !ruleEd.classList.contains("hidden")) {
+        ruleEd.classList.add("hidden");
+        $("#ruleMsgSelect").value = "";
+        return;
+      }
+      const ntForm = $("#newTargetForm");
+      if (ntForm && !ntForm.classList.contains("hidden")) {
+        ntForm.classList.add("hidden");
+        return;
+      }
+    }
+    // Cmd/Ctrl+Enter — отправить активную форму
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      const activeTab = localStorage.getItem("wti_tab") || "traffic";
+      if (activeTab === "rules") {
+        const f = document.querySelector("#socketsPanel form");
+        if (f) { e.preventDefault(); f.requestSubmit(); }
+      } else if (activeTab === "targets") {
+        const ntForm = $("#newTargetForm");
+        if (ntForm && !ntForm.classList.contains("hidden")) {
+          e.preventDefault();
+          $("#ntAdd").click();
+        }
+      }
     }
   });
 

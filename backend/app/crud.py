@@ -123,6 +123,19 @@ async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
         (log.socket, log.url, int(log.changed),
          log.before_json, log.after_json, log.event, log.kind),
     )
+    # Диагностика (S4-1): инкрементим match_count для правил, которые сработали.
+    if log.changed_paths:
+        changed = set(log.changed_paths)
+        ph = ",".join("?" * len(changed))
+        await db.execute(
+            f"""UPDATE rules SET match_count = match_count + 1,
+                 last_match_at = datetime('now')
+             WHERE socket = ? AND enabled = 1 AND (
+                 (rule_type = 'set_path' AND match_key IN ({ph}))
+                 OR (rule_type = 'set_body' AND '__body__' IN ({ph}))
+             )""",
+            [log.socket] + list(changed) + list(changed),
+        )
     await db.commit()
     row_cur = await db.execute("SELECT * FROM logs WHERE id = ?", (cur.lastrowid,))
     row = await row_cur.fetchone()
