@@ -42,6 +42,24 @@ function targetKind(name) {
   return (t && t.kind) || "ws";
 }
 
+// Направления: для WS цели — «от клиента / от сервера», для HTTP — «запрос / ответ».
+function dirLabel(dir, kind) {
+  if (kind === "ws") {
+    return { both: t("dir.wsBoth"), request: t("dir.wsRequest"), response: t("dir.wsResponse") }[dir] || dir;
+  }
+  return { both: t("dir.both"), request: t("dir.request"), response: t("dir.response") }[dir] || dir;
+}
+function dirOptions(kind) {
+  if (kind === "ws") {
+    return `<option value="both">${esc(t("dir.wsBoth"))}</option>
+      <option value="request">${esc(t("dir.wsRequest"))}</option>
+      <option value="response">${esc(t("dir.wsResponse"))}</option>`;
+  }
+  return `<option value="both">${esc(t("dir.both"))}</option>
+      <option value="request">${esc(t("dir.request"))}</option>
+      <option value="response">${esc(t("dir.response"))}</option>`;
+}
+
 // ---------------------------------------------------------------------------
 // Утилиты
 // ---------------------------------------------------------------------------
@@ -752,11 +770,24 @@ function rulesCard(socket, rules) {
       </label>
       <button data-bulk-enable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rule.bulkEnable"))}</button>
       <button data-bulk-disable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-amber-500 hover:text-amber-300">${esc(t("rule.bulkDisable"))}</button>
-      <button data-bulk-delete class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">${esc(t("rule.bulkDelete"))}</button>`;
+      <button data-bulk-delete class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">${esc(t("rule.bulkDelete"))}</button>
+      <span data-sel-count class="ml-auto text-xs text-emerald-300/90 tabular-nums hidden"></span>`;
+
+    // Счётчик выбранных правил (чекбоксы добавляются позже — делегирование).
+    function updateSelCount() {
+      const n = content.querySelectorAll(".rule-select-chk:checked").length;
+      const cnt = bulkBar.querySelector("[data-sel-count]");
+      if (n > 0) { cnt.textContent = t("rule.selectedCount", { n }); cnt.classList.remove("hidden"); }
+      else cnt.classList.add("hidden");
+    }
+    content.addEventListener("change", (e) => {
+      if (e.target.classList && e.target.classList.contains("rule-select-chk")) updateSelCount();
+    });
 
     const selectAllChk = bulkBar.querySelector(".rule-select-all");
     selectAllChk.addEventListener("change", () => {
       content.querySelectorAll(".rule-select-chk").forEach(chk => { chk.checked = selectAllChk.checked; });
+      updateSelCount();
     });
 
     function getSelectedIds() {
@@ -807,6 +838,15 @@ function rulesCard(socket, rules) {
     const emptyDiv = el("div", "text-slate-500 text-sm space-y-1");
     emptyDiv.innerHTML = `<div>${esc(t("empty.noRules"))}</div><div class="text-xs text-slate-600">${esc(t("empty.noRulesHint"))}</div>`;
     content.appendChild(emptyDiv);
+  } else {
+    // Заголовок столбца «Статус» над переключателем вкл/выкл.
+    const header = el("div", "flex items-center px-3 pb-1 text-[10px] uppercase tracking-wider text-slate-500");
+    header.innerHTML = `<div class="ml-auto flex items-center gap-1">
+      <span class="w-12 text-center">${esc(t("rule.statusCol"))}</span>
+      <span class="w-7"></span>
+      <span class="w-7"></span>
+    </div>`;
+    content.appendChild(header);
   }
   for (const r of rules) content.appendChild(ruleRow(r, isOverridden(r, rules)));
   content.appendChild(addRuleForm(socket, kind));
@@ -853,8 +893,44 @@ async function loadTargetsView() {
   }
 }
 
+// Панель настроек правила (режим просмотра) — открывается по клику на строку.
+function ruleDetailView(rule) {
+  const kind = targetKind(rule.socket);
+  const wrap = el("div", "text-xs space-y-2");
+  const rows = [];
+  rows.push([t("rule.detailType"), `<code class="text-slate-200">${esc(rule.rule_type)}</code>`]);
+  rows.push([t("rule.detailDirection"), `<span class="text-slate-200">${esc(dirLabel(rule.direction || "both", kind))}</span>`]);
+  if (rule.rule_type === "set_key" || rule.rule_type === "set_path") {
+    rows.push([t("rule.detailMatchKey"), `<code class="text-slate-200">${esc(rule.match_key)}</code>`]);
+  } else if (rule.rule_type === "replace_value") {
+    rows.push([t("rule.detailMatchValue"), `<code class="text-slate-200">${esc(rule.match_value)}</code>`]);
+  }
+  if (rule.rule_type !== "set_body") {
+    rows.push([t("rule.detailNewValue"), `<code class="text-emerald-300">${esc(rule.new_value)}</code>`]);
+  }
+  rows.push([t("rule.detailValueType"), `<span class="text-slate-200">${esc(rule.value_type)}</span>`]);
+  rows.push([t("rule.detailEnabled"), rule.enabled
+    ? `<span class="text-emerald-300">${esc(t("rule.yes"))}</span>`
+    : `<span class="text-slate-400">${esc(t("rule.no"))}</span>`]);
+  if (rule.match_count > 0) {
+    const last = rule.last_match_at ? " · " + esc(relativeTime(rule.last_match_at)) : "";
+    rows.push([t("rule.detailMatches"), `<span class="text-slate-200">${rule.match_count}${last}</span>`]);
+  }
+  let html = `<div class="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1">`;
+  for (const [k, v] of rows) html += `<div class="text-slate-500">${esc(k)}</div><div>${v}</div>`;
+  html += `</div>`;
+  if (rule.rule_type === "set_body") {
+    html += `<div><div class="text-slate-500 mb-1">${esc(t("rule.detailBody"))}</div>` +
+      `<pre class="bg-panel border border-edge rounded p-2 overflow-auto max-h-64 text-[11px] leading-relaxed">${highlightJSON(prettyJSON(String(rule.new_value || "")))}</pre></div>`;
+  }
+  wrap.innerHTML = html;
+  return wrap;
+}
+
 function ruleRow(rule, overridden) {
-  const row = el("div", "flex flex-wrap items-center gap-2 bg-panel2 border border-edge rounded-md px-3 py-2 text-sm");
+  const kind = targetKind(rule.socket);
+  const wrap = el("div", "");
+  const row = el("div", "flex flex-wrap items-center gap-2 bg-panel2 border border-edge rounded-md px-3 py-2 text-sm cursor-pointer hover:border-slate-500 transition-colors");
   const rt = rule.rule_type;
   let tag, descr;
   if (rt === "set_key") {
@@ -874,12 +950,8 @@ function ruleRow(rule, overridden) {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   }
-  const dirLabels = { request: t("dir.request"), response: t("dir.response"), both: t("dir.both") };
   const dir = rule.direction || "both";
-  const isHttp = targetKind(rule.socket) === "http";
-  const dirBadge = isHttp
-    ? `<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs">${esc(dirLabels[dir] || dir)}</span>`
-    : "";
+  const dirBadge = `<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs">${esc(dirLabel(dir, kind))}</span>`;
   // Конфликт-бейдж (X-2)
   const conflictBadge = overridden
     ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs" title="${esc(t("rule.conflictHint"))}">${esc(t("rule.overridden"))}</span>`
@@ -909,10 +981,32 @@ function ruleRow(rule, overridden) {
     <span class="text-xs text-slate-500">(${esc(rule.value_type)})</span>
     ${conflictBadge}
     ${statusBadge}
-    <label class="flex items-center gap-1 ml-auto text-xs text-slate-400 cursor-pointer">
-      <input type="checkbox" class="accent-emerald-500" ${rule.enabled ? "checked" : ""} data-toggle="${rule.id}" /> ${esc(t("rule.on"))}
-    </label>
-    <button data-del="${rule.id}" class="text-red-400/80 hover:text-red-400 px-1">✕</button>`;
+    <div class="ml-auto flex items-center gap-1">
+      <label class="flex items-center gap-1 text-xs text-slate-400 cursor-pointer w-12 justify-center">
+        <input type="checkbox" class="accent-emerald-500" ${rule.enabled ? "checked" : ""} data-toggle="${rule.id}" /> ${esc(t("rule.on"))}
+      </label>
+      <button data-edit="${rule.id}" class="w-7 text-center text-sky-400/80 hover:text-sky-300 px-1" title="${esc(t("rule.editTitle"))}">✎</button>
+      <button data-del="${rule.id}" class="w-7 text-center text-red-400/80 hover:text-red-400 px-1">✕</button>
+    </div>`;
+
+  // Детали правила: просмотр настроек (клик по строке) и редактирование (✎).
+  const detail = el("div", "hidden bg-base/60 border border-edge rounded-md px-3 py-2");
+  function showDetail(mode) {
+    detail.innerHTML = "";
+    detail.appendChild(mode === "edit"
+      ? ruleForm(rule.socket, kind, rule, () => detail.classList.add("hidden"))
+      : ruleDetailView(rule));
+    detail.classList.remove("hidden");
+  }
+  row.addEventListener("click", (e) => {
+    if (e.target.closest("input,button,select,label,a")) return;
+    if (detail.classList.contains("hidden")) showDetail("view");
+    else detail.classList.add("hidden");
+  });
+  row.querySelector(`[data-edit="${rule.id}"]`).addEventListener("click", (e) => {
+    e.stopPropagation();
+    showDetail("edit");
+  });
 
   row.querySelector(`[data-toggle="${rule.id}"]`).addEventListener("change", async (e) => {
     try {
@@ -925,30 +1019,23 @@ function ruleRow(rule, overridden) {
   row.querySelector(`[data-del="${rule.id}"]`).addEventListener("click", async () => {
     try {
       await api(`/api/rules/${rule.id}`, { method: "DELETE" });
-      row.remove();
+      wrap.remove();
       toast(t("rule.deleted"));
     } catch (err) {
       toast(err.message, "err");
     }
   });
-  return row;
+
+  wrap.appendChild(row);
+  wrap.appendChild(detail);
+  return wrap;
 }
 
-function addRuleForm(socket, kind = "ws") {
-  const form = el("form", "space-y-2 pt-3 mt-2 border-t border-edge");
-  const dirField = kind === "http"
-    ? `<div>
-         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.direction"))}</label>
-         <select name="direction" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
-           <option value="both">${esc(t("dir.both"))}</option>
-           <option value="request">${esc(t("dir.request"))}</option>
-           <option value="response">${esc(t("dir.response"))}</option>
-         </select>
-       </div>`
-    : "";
+function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
+  const isEdit = !!editRule;
+  const form = el("form", isEdit ? "space-y-2" : "space-y-2 pt-3 mt-2 border-t border-edge");
   form.innerHTML = `
     <div class="flex flex-wrap items-end gap-2">
-      <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 py-1.5">${esc(t("form.advanced"))}</button>
       <div>
         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.type"))}</label>
         <select name="rule_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
@@ -958,6 +1045,13 @@ function addRuleForm(socket, kind = "ws") {
           <option value="replace_value">${esc(t("form.replaceOpt"))}</option>
         </select>
       </div>
+      <div>
+        <label class="block text-xs text-slate-500 mb-1">${esc(t("form.direction"))}</label>
+        <select name="direction" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
+          ${dirOptions(kind)}
+        </select>
+      </div>
+      <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 py-1.5">${esc(t("form.advanced"))}</button>
       <div data-vtwrap class="hidden">
         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
         <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
@@ -967,10 +1061,8 @@ function addRuleForm(socket, kind = "ws") {
           <option value="json">json</option>
         </select>
       </div>
-      <div data-adv-fields class="hidden flex items-end">
-        ${dirField}
-      </div>
-      <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(t("form.add"))}</button>
+      <button type="submit" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm">${esc(isEdit ? t("form.saveEdit") : t("form.add"))}</button>
+      ${isEdit ? `<button type="button" data-cancel class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-slate-500 text-sm text-slate-300">${esc(t("form.cancel"))}</button>` : ""}
     </div>
     <div data-fieldsrow class="hidden flex flex-wrap items-end gap-2">
       <div>
@@ -991,11 +1083,11 @@ function addRuleForm(socket, kind = "ws") {
     </div>`;
 
   const typeSel = form.querySelector('[name="rule_type"]');
+  const dirSel = form.querySelector('[name="direction"]');
   const lbl = form.querySelector("[data-lbl]");
   const fieldsRow = form.querySelector("[data-fieldsrow]");
   const bodyWrap = form.querySelector("[data-bodywrap]");
   const vtWrap = form.querySelector("[data-vtwrap]");
-  const advFields = form.querySelector("[data-adv-fields]");
   const advToggle = form.querySelector("[data-adv-toggle]");
   const bodyTa = form.querySelector('[name="body_value"]');
   const bodyPre = form.querySelector(".json-editor-wrap pre");
@@ -1007,23 +1099,26 @@ function addRuleForm(socket, kind = "ws") {
   }
   bodyTa.addEventListener("input", syncBodyHighlight);
 
-  // Progressive disclosure: toggle advanced fields (X-9)
+  // «Дополнительно» показывает только тип значения; при редактировании открыто сразу.
+  let advOpen = isEdit;
+  function syncVtWrap() {
+    vtWrap.classList.toggle("hidden", !advOpen || typeSel.value === "set_body");
+  }
   advToggle.addEventListener("click", () => {
-    const hidden = advFields.classList.toggle("hidden");
-    vtWrap.classList.toggle("hidden", hidden || typeSel.value === "set_body");
-    advToggle.textContent = hidden ? t("form.advanced") : t("form.advancedOpen");
+    advOpen = !advOpen;
+    syncVtWrap();
+    advToggle.textContent = advOpen ? t("form.advancedOpen") : t("form.advanced");
   });
+  advToggle.textContent = advOpen ? t("form.advancedOpen") : t("form.advanced");
 
   function syncFormType() {
     const rt = typeSel.value;
     if (rt === "set_body") {
       fieldsRow.classList.add("hidden");
-      vtWrap.classList.add("hidden");
       bodyWrap.classList.remove("hidden");
     } else {
       fieldsRow.classList.remove("hidden");
       bodyWrap.classList.add("hidden");
-      if (!advFields.classList.contains("hidden")) vtWrap.classList.remove("hidden");
       if (rt === "set_key") {
         lbl.textContent = t("form.key");
         form.querySelector('[name="match"]').placeholder = "status";
@@ -1035,9 +1130,29 @@ function addRuleForm(socket, kind = "ws") {
         form.querySelector('[name="match"]').placeholder = "online";
       }
     }
+    syncVtWrap();
   }
   typeSel.addEventListener("change", syncFormType);
+
+  // Предзаполнение при редактировании правила.
+  if (isEdit) {
+    typeSel.value = editRule.rule_type;
+    dirSel.value = editRule.direction || "both";
+    form.querySelector('[name="value_type"]').value = editRule.value_type || "string";
+    if (editRule.rule_type === "set_body") {
+      bodyTa.value = prettyJSON(String(editRule.new_value || ""));
+    } else {
+      form.querySelector('[name="match"]').value =
+        editRule.rule_type === "replace_value" ? (editRule.match_value || "") : (editRule.match_key || "");
+      form.querySelector('[name="new_value"]').value = editRule.new_value || "";
+    }
+  }
   syncFormType(); // инициализация: по умолчанию set_body (тело целиком)
+  syncBodyHighlight();
+
+  if (isEdit && onCancel) {
+    form.querySelector("[data-cancel]").addEventListener("click", onCancel);
+  }
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1046,6 +1161,7 @@ function addRuleForm(socket, kind = "ws") {
     const fd = new FormData(form);
     const ruleType = fd.get("rule_type");
     const direction = fd.get("direction") || "both";
+    const keepEnabled = isEdit ? !!editRule.enabled : true;
     let payload;
     if (ruleType === "set_body") {
       const bodyStr = (fd.get("body_value") || "").trim();
@@ -1055,7 +1171,7 @@ function addRuleForm(socket, kind = "ws") {
       }
       payload = {
         socket, rule_type: "set_body", match_key: null, match_value: null,
-        new_value: bodyStr, value_type: "json", direction, enabled: true,
+        new_value: bodyStr, value_type: "json", direction, enabled: keepEnabled,
       };
     } else {
       const match = (fd.get("match") || "").trim();
@@ -1065,13 +1181,18 @@ function addRuleForm(socket, kind = "ws") {
         socket, rule_type: ruleType,
         match_key: ruleType === "set_key" || ruleType === "set_path" ? match : null,
         match_value: ruleType === "replace_value" ? match : null,
-        new_value: newVal, value_type: fd.get("value_type") || "string", direction, enabled: true,
+        new_value: newVal, value_type: fd.get("value_type") || "string", direction, enabled: keepEnabled,
       };
     }
     submitBtn.disabled = true;
     try {
-      await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
-      toast(t("rule.added"));
+      if (isEdit) {
+        await api(`/api/rules/${editRule.id}`, { method: "PUT", body: JSON.stringify(payload) });
+        toast(t("rule.updated"));
+      } else {
+        await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
+        toast(t("rule.added"));
+      }
       loadRules();
     } catch (err) {
       toast(err.message, "err");
@@ -1079,6 +1200,11 @@ function addRuleForm(socket, kind = "ws") {
     }
   });
   return form;
+}
+
+// Форма добавления правила (внизу списка).
+function addRuleForm(socket, kind = "ws") {
+  return ruleForm(socket, kind, null, null);
 }
 
 // CSS.escape fallback для селекторов с пробелами (напр. "List WS")
@@ -1299,34 +1425,32 @@ function renderFieldsInto(ed, container, countEl) {
   setCountLabel(ed, countEl);
 }
 
-// Тонкая обёртка для вкладки «Сообщения».
-function renderFields() {
-  if (!editor.current) {
-    $("#msgActions").classList.add("hidden");
-    return;
-  }
-  renderFieldsInto(editor, $("#msgFields"), $("#msgChangedCount"));
-  $("#msgActions").classList.remove("hidden");
+// --- Редактор шаблонов: два JSON-поля (исходный и изменённый) вместо дерева полей ---
+function syncTplHighlight(ta, pre) {
+  pre.innerHTML = highlightJSON(ta.value) + "\n";
+  autoResize(ta);
 }
-
-function msgParse() {
-  const txt = $("#msgRaw").value.trim();
-  if (!txt) {
-    toast(t("tpl.pasteJson"), "err");
-    return;
-  }
-  let obj;
+function setTplEditorValue(ta, val) {
+  ta.value = val;
+  const pre = ta.closest(".json-editor-wrap").querySelector("pre");
+  syncTplHighlight(ta, pre);
+}
+// Живой счётчик изменённых полей (разница исходного и изменённого JSON).
+function updateTplChangedCount() {
+  const cnt = $("#msgChangedCount");
+  if (!cnt) return;
   try {
-    obj = JSON.parse(txt);
-  } catch (e) {
-    toast(t("tpl.badJson", { err: e.message }), "err");
-    return;
-  }
-  editor.raw = obj;
-  editor.current = JSON.parse(JSON.stringify(obj));
-  editor.rawFlat = flatten(obj);
-  renderFields();
-  toast(t("tpl.parsed"));
+    const rawStr = $("#msgRaw").value.trim();
+    const edStr = $("#msgEdited").value.trim();
+    if (!rawStr || !edStr) { cnt.textContent = ""; return; }
+    const rawFlat = flatten(JSON.parse(rawStr));
+    const curFlat = flatten(JSON.parse(edStr));
+    let n = 0;
+    for (const p of Object.keys(curFlat)) {
+      if (String(rawFlat[p]) !== String(curFlat[p])) n++;
+    }
+    cnt.textContent = n ? t("fields.changedCount", { n }) : t("fields.noChanges");
+  } catch { cnt.textContent = ""; }
 }
 
 function msgNew() {
@@ -1335,17 +1459,31 @@ function msgNew() {
   $("#msgName").value = "";
   $("#msgSocket").value = "";
   $("#msgDirection").value = "both";
-  $("#msgRaw").value = "";
-  $("#msgFields").innerHTML = "";
-  $("#msgActions").classList.add("hidden");
+  setTplEditorValue($("#msgRaw"), "");
+  setTplEditorValue($("#msgEdited"), "");
   $("#msgChangedCount").textContent = "";
 }
 
 async function saveMessage() {
-  if (!editor.current) {
-    toast(t("tpl.parseFirst"), "err");
+  const rawStr = $("#msgRaw").value.trim();
+  let edStr = $("#msgEdited").value.trim();
+  if (!rawStr && !edStr) {
+    toast(t("tpl.pasteJson"), "err");
     return null;
   }
+  // Если изменённый JSON не заполнен — используем исходный (подмена без правок).
+  if (!edStr) edStr = rawStr;
+  let rawObj, edObj;
+  try {
+    rawObj = rawStr ? JSON.parse(rawStr) : JSON.parse(edStr);
+    edObj = JSON.parse(edStr);
+  } catch (e) {
+    toast(t("tpl.badJson", { err: e.message }), "err");
+    return null;
+  }
+  editor.raw = rawObj;
+  editor.current = edObj;
+  editor.rawFlat = flatten(rawObj);
   const name = $("#msgName").value.trim();
   const socket = $("#msgSocket").value;
   if (!name) {
@@ -1356,8 +1494,8 @@ async function saveMessage() {
   const payload = {
     name,
     socket: socket || null,
-    raw_json: JSON.stringify(editor.raw),
-    edited_json: JSON.stringify(editor.current),
+    raw_json: JSON.stringify(rawObj),
+    edited_json: JSON.stringify(edObj),
     kind,
     direction: $("#msgDirection").value || "both",
   };
@@ -1417,8 +1555,9 @@ function loadMessageIntoEditor(m) {
   $("#msgName").value = m.name;
   $("#msgSocket").value = m.socket || "";
   $("#msgDirection").value = m.direction || "both";
-  $("#msgRaw").value = prettyJSON(m.raw_json);
-  renderFields();
+  setTplEditorValue($("#msgRaw"), prettyJSON(m.raw_json));
+  setTplEditorValue($("#msgEdited"), prettyJSON(m.edited_json));
+  updateTplChangedCount();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1439,12 +1578,10 @@ function msgCard(m) {
       <span class="px-1.5 py-0.5 rounded border text-xs ${badge}">${esc(m.socket || t("tpl.targetOpt"))}</span>
       <span class="ml-auto flex gap-1">
         <button data-load="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-sky-500 hover:text-sky-300 text-xs">${esc(t("tpl.open"))}</button>
-        <button data-gen="${m.id}" class="px-2 py-0.5 rounded bg-panel border border-edge hover:border-emerald-500 hover:text-emerald-300 text-xs">${esc(t("tpl.rulesBtn"))}</button>
         <button data-del="${m.id}" class="px-2 py-0.5 rounded text-red-400/80 hover:text-red-400 text-xs">✕</button>
       </span>
     </div>`;
   card.querySelector(`[data-load="${m.id}"]`).addEventListener("click", () => loadMessageIntoEditor(m));
-  card.querySelector(`[data-gen="${m.id}"]`).addEventListener("click", () => genRulesForId(m.id));
   card.querySelector(`[data-del="${m.id}"]`).addEventListener("click", async () => {
     if (!confirm(t("tpl.delConfirm", { name: m.name }))) return;
     try {
@@ -1461,15 +1598,34 @@ function msgCard(m) {
 
 async function loadMessages() {
   const list = $("#msgList");
+  const delAllBtn = $("#delAllTpls");
   list.innerHTML = skeletonRows(3);
   try {
     const msgs = await api("/api/messages");
     list.innerHTML = "";
     if (!msgs.length) {
       list.appendChild(el("div", "text-slate-500 text-sm", t("tpl.empty")));
+      if (delAllBtn) delAllBtn.classList.add("hidden");
       return;
     }
     for (const m of msgs) list.appendChild(msgCard(m));
+    if (delAllBtn) {
+      delAllBtn.classList.remove("hidden");
+      delAllBtn.onclick = async () => {
+        if (!confirm(t("tpl.deleteAllConfirm", { n: msgs.length }))) return;
+        delAllBtn.disabled = true;
+        try {
+          for (const m of msgs) await api(`/api/messages/${m.id}`, { method: "DELETE" });
+          if (editor.editingId) { msgNew(); editor.editingId = null; }
+          toast(t("tpl.allDeleted"));
+          loadMessages();
+        } catch (e) {
+          toast(e.message, "err");
+        } finally {
+          delAllBtn.disabled = false;
+        }
+      };
+    }
   } catch (e) {
     list.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadMessages()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
   }
@@ -1528,11 +1684,21 @@ function init() {
   });
 
   // Вкладка «Сообщения»
-  $("#msgParse").addEventListener("click", msgParse);
   $("#msgNew").addEventListener("click", msgNew);
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
   $("#msgBody").addEventListener("click", bodyRuleFromEditor);
+
+  // Подсветка JSON и живой счётчик изменений в редакторе шаблонов.
+  ["#msgRaw", "#msgEdited"].forEach((sel) => {
+    const ta = $(sel);
+    const pre = ta.closest(".json-editor-wrap").querySelector("pre");
+    ta.addEventListener("input", () => { syncTplHighlight(ta, pre); updateTplChangedCount(); });
+  });
+  $("#msgCopy").addEventListener("click", () => {
+    setTplEditorValue($("#msgEdited"), $("#msgRaw").value);
+    updateTplChangedCount();
+  });
 
   // Режим генерации правил: только изменённые поля (по умолчанию) или все поля шаблона.
   document.querySelectorAll(".gen-all-chk").forEach((c) =>

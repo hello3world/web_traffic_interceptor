@@ -104,12 +104,12 @@
         <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates">Шаблоны</button>
       </nav>
       <div class="ml-auto flex items-center gap-3 text-sm">
-        <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300"
-                data-i18n-title="lang.toggleTitle" title="Сменить язык (RU/EN)">🌐 RU</button>
         <div class="flex items-center gap-2">
           <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
           <span id="wsStatus" class="text-slate-400" data-i18n="status.connecting">подключение…</span>
         </div>
+        <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300"
+                data-i18n-title="lang.toggleTitle" title="Сменить язык (RU/EN)">🌐 RU</button>
       </div>
     </div>
   </header>
@@ -248,14 +248,27 @@
               <option value="response" data-i18n="dir.response">ответ</option>
             </select>
           </div>
-          <textarea id="msgRaw" rows="7" data-i18n-ph="tpl.rawPh" placeholder="Вставьте сюда сырой JSON-кадр из лога…"
-                    class="w-full bg-panel2 border border-edge rounded px-3 py-2 text-xs font-mono text-slate-200"></textarea>
+          <div>
+            <label class="block text-xs text-slate-500 mb-1" data-i18n="tpl.rawLabel">Исходный JSON</label>
+            <div class="json-editor-wrap">
+              <pre aria-hidden="true"></pre>
+              <textarea id="msgRaw" spellcheck="false" data-i18n-ph="tpl.rawPh" placeholder="Вставьте сюда сырой JSON-кадр из лога…"></textarea>
+            </div>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs text-slate-500" data-i18n="tpl.editedLabel">Изменённый JSON</label>
+              <button id="msgCopy" type="button" class="text-xs text-slate-500 hover:text-emerald-300" data-i18n="tpl.copyOriginal">← из исходного</button>
+            </div>
+            <div class="json-editor-wrap">
+              <pre aria-hidden="true"></pre>
+              <textarea id="msgEdited" spellcheck="false" data-i18n-ph="tpl.editedPh" placeholder="JSON, который станет подменой…"></textarea>
+            </div>
+          </div>
           <div class="flex flex-wrap gap-2">
-            <button id="msgParse" class="px-3 py-1.5 rounded bg-sky-600/80 hover:bg-sky-600 text-white text-sm" data-i18n="tpl.parse">Разложить на поля</button>
             <button id="msgNew" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-slate-500 text-sm" data-i18n="tpl.clear">Очистить</button>
           </div>
-          <div id="msgFields" class="space-y-1 max-h-[430px] overflow-auto"></div>
-          <div id="msgActions" class="hidden flex-wrap gap-2 pt-3 border-t border-edge items-center">
+          <div id="msgActions" class="flex flex-wrap gap-2 pt-3 border-t border-edge items-center">
             <button id="msgSave" class="px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 text-sm" data-i18n="tpl.save">💾 Сохранить</button>
             <button id="msgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="tpl.saveGen">⚙ Сохранить и создать правила</button>
             <button id="msgBody" class="px-3 py-1.5 rounded bg-fuchsia-600/80 hover:bg-fuchsia-600 text-white text-sm" data-i18n="tpl.saveBody" data-i18n-title="rules.bodyHint" title="Заменить всё тело ответа/запроса этим JSON целиком">⬇ Сохранить и заменить тело</button>
@@ -269,7 +282,10 @@
 
         <!-- Список сохранённых шаблонов -->
         <div class="bg-panel border border-edge rounded-lg p-4">
-          <div class="text-sm text-slate-400 mb-3" data-i18n="tpl.savedList">Сохранённые шаблоны</div>
+          <div class="flex items-center justify-between mb-3">
+            <div class="text-sm text-slate-400" data-i18n="tpl.savedList">Сохранённые шаблоны</div>
+            <button id="delAllTpls" class="hidden px-2 py-0.5 rounded bg-red-600/20 border border-red-500/50 text-red-300 hover:bg-red-600/30 text-xs" data-i18n="tpl.deleteAll">🗑 Удалить все</button>
+          </div>
           <div id="msgList" class="space-y-2"></div>
         </div>
       </div>
@@ -279,7 +295,7 @@
   <!-- Тосты -->
   <div id="toasts" class="fixed bottom-4 right-4 z-50 space-y-2"></div>
 
-  <script src="/static/i18n.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/i18n.js?v=2"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>
