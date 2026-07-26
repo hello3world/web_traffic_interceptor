@@ -45,18 +45,16 @@ function targetKind(name) {
 // Направления: для WS цели — «от клиента / от сервера», для HTTP — «запрос / ответ».
 function dirLabel(dir, kind) {
   if (kind === "ws") {
-    return { both: t("dir.wsBoth"), request: t("dir.wsRequest"), response: t("dir.wsResponse") }[dir] || dir;
+    return { request: t("dir.wsRequest"), response: t("dir.wsResponse") }[dir] || dir;
   }
-  return { both: t("dir.both"), request: t("dir.request"), response: t("dir.response") }[dir] || dir;
+  return { request: t("dir.request"), response: t("dir.response") }[dir] || dir;
 }
 function dirOptions(kind) {
   if (kind === "ws") {
-    return `<option value="both">${esc(t("dir.wsBoth"))}</option>
-      <option value="request">${esc(t("dir.wsRequest"))}</option>
+    return `<option value="request">${esc(t("dir.wsRequest"))}</option>
       <option value="response">${esc(t("dir.wsResponse"))}</option>`;
   }
-  return `<option value="both">${esc(t("dir.both"))}</option>
-      <option value="request">${esc(t("dir.request"))}</option>
+  return `<option value="request">${esc(t("dir.request"))}</option>
       <option value="response">${esc(t("dir.response"))}</option>`;
 }
 
@@ -184,6 +182,7 @@ function setTab(name) {
   $("#tab-targets").classList.toggle("hidden", name !== "targets");
   $("#tab-rules").classList.toggle("hidden", name !== "rules");
   $("#tab-templates").classList.toggle("hidden", name !== "templates");
+  $("#tab-help").classList.toggle("hidden", name !== "help");
   if (name === "traffic") renderTrafficRail();
   if (name === "targets") loadTargetsView();
   if (name === "rules") loadRules();
@@ -305,7 +304,7 @@ async function overrideFromLog(log) {
   const jsonStr = log.before_json || log.after_json;
   if (!jsonStr) return;
   const name = `${log.socket} · ${(log.ts || "").replace("T", " ").split(".")[0]}`;
-  const direction = kind === "http" ? "response" : "both";
+  const direction = "response";
   const msgKind = kind === "http" ? "http" : "websocket";
   try {
     const saved = await api("/api/messages", {
@@ -619,7 +618,7 @@ async function createBodyRule(socket, direction, obj) {
         match_value: null,
         new_value: JSON.stringify(obj),
         value_type: "json",
-        direction: direction || "both",
+        direction: direction || "response",
         enabled: true,
       }),
     });
@@ -732,7 +731,8 @@ function targetRow(setting, rules) {
       });
       toast(isEnabled
         ? t("rules.subDisabled", { name: socket })
-        : t("rules.subEnabled", { name: socket }));
+        : t("rules.subEnabled", { name: socket }),
+        isEnabled ? "info" : "ok");
       loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
@@ -787,7 +787,7 @@ function rulesCard(socket, rules) {
         await Promise.all(overriddenRules.map(r =>
           api(`/api/rules/${r.id}`, { method: "PUT", body: JSON.stringify({ enabled: false }) })
         ));
-        toast(t("rule.overriddenDisabled"));
+        toast(t("rule.overriddenDisabled"), "info");
         loadRules();
       } catch (e) {
         toast(e.message, "err");
@@ -852,7 +852,7 @@ function rulesCard(socket, rules) {
         await Promise.all(ids.map(id =>
           api(`/api/rules/${id}`, { method: "PUT", body: JSON.stringify({ enabled: false }) })
         ));
-        toast(t("rule.bulkDisabled", { n: ids.length }));
+        toast(t("rule.bulkDisabled", { n: ids.length }), "info");
         loadRules();
       } catch (e) { toast(e.message, "err"); }
     });
@@ -938,7 +938,7 @@ function ruleDetailView(rule) {
   const wrap = el("div", "text-xs space-y-2");
   const rows = [];
   rows.push([t("rule.detailType"), `<code class="text-slate-200">${esc(rule.rule_type)}</code>`]);
-  rows.push([t("rule.detailDirection"), `<span class="text-slate-200">${esc(dirLabel(rule.direction || "both", kind))}</span>`]);
+  rows.push([t("rule.detailDirection"), `<span class="text-slate-200">${esc(dirLabel(rule.direction || "response", kind))}</span>`]);
   if (rule.rule_type === "set_key" || rule.rule_type === "set_path") {
     rows.push([t("rule.detailMatchKey"), `<code class="text-slate-200">${esc(rule.match_key)}</code>`]);
   } else if (rule.rule_type === "replace_value") {
@@ -989,7 +989,7 @@ function ruleRow(rule, overridden) {
     tag = "replace";
     descr = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   }
-  const dir = rule.direction || "both";
+  const dir = rule.direction || "response";
   const dirBadge = `<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs">${esc(dirLabel(dir, kind))}</span>`;
   // Конфликт-бейдж (X-2)
   const conflictBadge = overridden
@@ -1050,7 +1050,7 @@ function ruleRow(rule, overridden) {
   row.querySelector(`[data-toggle="${rule.id}"]`).addEventListener("change", async (e) => {
     try {
       await api(`/api/rules/${rule.id}`, { method: "PUT", body: JSON.stringify({ enabled: e.target.checked }) });
-      toast(e.target.checked ? t("rule.enabled") : t("rule.disabled"));
+      toast(e.target.checked ? t("rule.enabled") : t("rule.disabled"), e.target.checked ? "ok" : "info");
     } catch (err) {
       toast(err.message, "err");
     }
@@ -1092,8 +1092,7 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
           ${dirOptions(kind)}
         </select>
       </div>
-      <button type="button" data-adv-toggle class="text-xs text-slate-500 hover:text-slate-300 px-1 py-1.5">${esc(t("form.advanced"))}</button>
-      <div data-vtwrap class="hidden">
+      <div data-vtwrap>
         <label class="block text-xs text-slate-500 mb-1">${esc(t("form.valueType"))}</label>
         <select name="value_type" class="bg-panel border border-edge rounded px-2 py-1.5 text-sm">
           <option value="string">string</option>
@@ -1129,7 +1128,6 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
   const fieldsRow = form.querySelector("[data-fieldsrow]");
   const bodyWrap = form.querySelector("[data-bodywrap]");
   const vtWrap = form.querySelector("[data-vtwrap]");
-  const advToggle = form.querySelector("[data-adv-toggle]");
   const bodyTa = form.querySelector('[name="body_value"]');
   const bodyPre = form.querySelector(".json-editor-wrap pre");
 
@@ -1140,17 +1138,10 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
   }
   bodyTa.addEventListener("input", syncBodyHighlight);
 
-  // «Дополнительно» показывает только тип значения; при редактировании открыто сразу.
-  let advOpen = isEdit;
+  // Тип значения показывается всегда, скрывается для set_body.
   function syncVtWrap() {
-    vtWrap.classList.toggle("hidden", !advOpen || typeSel.value === "set_body");
+    vtWrap.classList.toggle("hidden", typeSel.value === "set_body");
   }
-  advToggle.addEventListener("click", () => {
-    advOpen = !advOpen;
-    syncVtWrap();
-    advToggle.textContent = advOpen ? t("form.advancedOpen") : t("form.advanced");
-  });
-  advToggle.textContent = advOpen ? t("form.advancedOpen") : t("form.advanced");
 
   function syncFormType() {
     const rt = typeSel.value;
@@ -1178,7 +1169,7 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
   // Предзаполнение при редактировании правила.
   if (isEdit) {
     typeSel.value = editRule.rule_type;
-    dirSel.value = editRule.direction || "both";
+    dirSel.value = editRule.direction || "response";
     form.querySelector('[name="value_type"]').value = editRule.value_type || "string";
     if (editRule.rule_type === "set_body") {
       bodyTa.value = prettyJSON(String(editRule.new_value || ""));
@@ -1201,7 +1192,7 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
     if (submitBtn.disabled) return; // защита от двойного клика
     const fd = new FormData(form);
     const ruleType = fd.get("rule_type");
-    const direction = fd.get("direction") || "both";
+    const direction = fd.get("direction") || "response";
     const keepEnabled = isEdit ? !!editRule.enabled : true;
     let payload;
     if (ruleType === "set_body") {
@@ -1499,7 +1490,7 @@ function msgNew() {
   editor.editingId = null;
   $("#msgName").value = "";
   $("#msgSocket").value = "";
-  $("#msgDirection").value = "both";
+  $("#msgDirection").value = "response";
   setTplEditorValue($("#msgRaw"), "");
   setTplEditorValue($("#msgEdited"), "");
   $("#msgChangedCount").textContent = "";
@@ -1538,7 +1529,7 @@ async function saveMessage() {
     raw_json: JSON.stringify(rawObj),
     edited_json: JSON.stringify(edObj),
     kind,
-    direction: $("#msgDirection").value || "both",
+    direction: $("#msgDirection").value || "response",
   };
   try {
     let saved;
@@ -1586,7 +1577,7 @@ async function bodyRuleFromEditor() {
     return;
   }
   const id = await saveMessage();
-  if (id) await createBodyRule(socket, $("#msgDirection").value || "both", editor.current);
+  if (id) await createBodyRule(socket, $("#msgDirection").value || "response", editor.current);
 }
 
 function loadMessageIntoEditor(m) {
@@ -1600,7 +1591,7 @@ function loadMessageIntoEditor(m) {
   const kind = m.socket ? targetKind(m.socket) : "ws";
   const dirSel = $("#msgDirection");
   dirSel.innerHTML = dirOptions(kind);
-  dirSel.value = m.direction || "both";
+  dirSel.value = m.direction || "response";
   setTplEditorValue($("#msgRaw"), prettyJSON(m.raw_json));
   setTplEditorValue($("#msgEdited"), prettyJSON(m.edited_json));
   updateTplChangedCount();
@@ -1612,7 +1603,7 @@ function msgCard(m) {
   const badge = nameBadge(m.socket);
   const mkind = m.kind === "http" ? "http" : "ws";
   const kindCls = KIND_BADGE[mkind];
-  const dirText = dirLabel(m.direction || "both", mkind === "http" ? "http" : "ws");
+  const dirText = dirLabel(m.direction || "response", mkind === "http" ? "http" : "ws");
   const dirColor = mkind === "http"
     ? "bg-orange-500/15 text-orange-300 border-orange-500/40"
     : "bg-sky-500/15 text-sky-300 border-sky-500/40";
@@ -1756,7 +1747,7 @@ function init() {
     dirSel.innerHTML = dirOptions(kind);
     // Восстановить предыдущее значение, если оно доступно в новом списке.
     if ([...dirSel.options].some(o => o.value === curDir)) dirSel.value = curDir;
-    else dirSel.value = "both";
+    else dirSel.value = "response";
   });
 
   // Режим генерации правил: только изменённые поля (по умолчанию) или все поля шаблона.

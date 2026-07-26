@@ -111,24 +111,27 @@
   <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
     <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
       <div class="flex items-center gap-2.5">
-        <img src="/static/icon.png" alt="WebTraffic Interceptor"
-             class="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.4)]" />
-        <div class="leading-none">
-          <h1 class="text-lg font-bold tracking-tight leading-none">
-            <span class="text-white">WebTraffic</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
-          </h1>
-          <div class="text-[11px] text-slate-500 mt-1" data-i18n="header.subtitle">аддон для mitmproxy</div>
-        </div>
+        <a href="https://github.com/hello3world/web_traffic_interceptor" target="_blank" rel="noopener" class="flex items-center gap-2.5 hover:opacity-80 transition-opacity">
+          <img src="/static/icon.png" alt="WebTraffic Interceptor"
+               class="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.4)]" />
+          <div class="leading-none">
+            <h1 class="text-lg font-bold tracking-tight leading-none">
+              <span class="text-white">WebTraffic</span>&nbsp;<span class="text-emerald-400">Interceptor</span>
+            </h1>
+            <div class="text-[11px] text-slate-500 mt-1" data-i18n="header.subtitle">аддон для mitmproxy</div>
+          </div>
+        </a>
       </div>
       <nav class="flex gap-1 ml-4">
         <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic">Трафик</button>
         <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets">Цели</button>
         <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules">Правила</button>
         <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates">Шаблоны</button>
+        <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.help">Помощь</button>
       </nav>
       <div class="ml-auto flex items-center gap-3 text-sm">
         <div class="flex items-center gap-2">
-          <span id="wsDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="wsDot" class="w-1.5 h-1.5 sm:w-2 h-2 md:w-2.5 md:h-2.5 rounded-full bg-slate-500 shrink-0"></span>
           <span id="wsStatus" class="text-slate-400" data-i18n="status.connecting">подключение…</span>
         </div>
         <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300"
@@ -266,7 +269,6 @@
               <option value="" data-i18n="tpl.targetOpt">цель</option>
             </select>
             <select id="msgDirection" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" data-i18n-title="tpl.dirTitle" title="Направление правил">
-              <option value="both" data-i18n="dir.wsBoth">оба направления</option>
               <option value="request" data-i18n="dir.wsRequest">от клиента</option>
               <option value="response" data-i18n="dir.wsResponse">от сервера</option>
             </select>
@@ -313,6 +315,28 @@
         </div>
       </div>
     </section>
+
+    <!-- ======================= ПОМОЩЬ ======================= -->
+    <section id="tab-help" class="hidden">
+      <h2 class="text-xl font-bold mb-6" data-i18n="help.title">Помощь</h2>
+      <div class="grid gap-4 max-w-2xl">
+        <a href="/static/help.html" target="_blank" rel="noopener"
+           class="block bg-panel border border-edge rounded-lg p-5 hover:border-emerald-500/50 transition-colors group">
+          <div class="text-base font-medium text-slate-200 group-hover:text-emerald-300" data-i18n="help.interfaceLink">📖 Описание интерфейса</div>
+          <div class="text-sm text-slate-500 mt-1" data-i18n="help.interfaceDesc">Полная документация по каждой странице и элементу управления.</div>
+        </a>
+        <a href="https://github.com/hello3world/web_traffic_interceptor" target="_blank" rel="noopener"
+           class="block bg-panel border border-edge rounded-lg p-5 hover:border-emerald-500/50 transition-colors group">
+          <div class="text-base font-medium text-slate-200 group-hover:text-emerald-300" data-i18n="help.githubLink">⭐ GitHub проекта</div>
+          <div class="text-sm text-slate-500 mt-1" data-i18n="help.githubDesc">Исходный код, документация и релизы.</div>
+        </a>
+        <a href="https://github.com/hello3world/web_traffic_interceptor/issues" target="_blank" rel="noopener"
+           class="block bg-panel border border-edge rounded-lg p-5 hover:border-amber-500/50 transition-colors group">
+          <div class="text-base font-medium text-slate-200 group-hover:text-amber-300" data-i18n="help.issueLink">🐛 Завести issue</div>
+          <div class="text-sm text-slate-500 mt-1" data-i18n="help.issueDesc">Сообщить об ошибке или предложить улучшение на GitHub.</div>
+        </a>
+      </div>
+    </section>
   </main>
 
   <!-- Тосты -->
@@ -329,7 +353,7 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=5"></script>
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/i18n.js?v=6"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

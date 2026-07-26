@@ -8,6 +8,7 @@ services:
       - DB_PATH=/data/app.db
     volumes:
       - db-data:/data
+      - ./INTERFACE.md:/app/INTERFACE.md:ro
     restart: unless-stopped
 
   mitmproxy:

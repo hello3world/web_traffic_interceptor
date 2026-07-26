@@ -9,7 +9,7 @@ import pathlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import crud, database
@@ -403,6 +403,15 @@ async def ws_logs(ws: WebSocket):
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/help/interface")
+async def help_interface():
+    """Отдаёт INTERFACE.md — документация интерфейса для вкладки «Помощь»."""
+    md_path = pathlib.Path(__file__).resolve().parent.parent / "INTERFACE.md"
+    if not md_path.exists():
+        raise HTTPException(404, "INTERFACE.md not found")
+    return Response(md_path.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
 
 
 @app.get("/favicon.ico")
