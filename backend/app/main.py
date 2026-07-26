@@ -212,7 +212,7 @@ async def index():
         # Внедряем токен сразу после <head>.
         token_js = f"<script>window.__API_TOKEN__={json.dumps(API_TOKEN)};</script>"
         html = html.replace("<head>", f"<head>\n{token_js}", 1)
-    return HTMLResponse(html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/help/interface")

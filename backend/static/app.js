@@ -128,6 +128,14 @@ function init() {
     const pre = ta.closest(".json-editor-wrap").querySelector("pre");
     ta.addEventListener("input", () => { syncTplHighlight(ta, pre); updateTplChangedCount(); });
   });
+
+  // Синхронизация горизонтального скролла textarea ↔ pre во всех JSON-редакторах.
+  document.addEventListener("scroll", (e) => {
+    if (e.target.matches && e.target.matches(".json-editor-wrap textarea")) {
+      const pre = e.target.closest(".json-editor-wrap").querySelector("pre");
+      if (pre) { pre.scrollLeft = e.target.scrollLeft; pre.scrollTop = e.target.scrollTop; }
+    }
+  }, true);
   $("#msgCopy").addEventListener("click", () => {
     setTplEditorValue($("#msgEdited"), $("#msgRaw").value);
     updateTplChangedCount();
