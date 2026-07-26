@@ -231,7 +231,8 @@ async def _enforce_log_retention(conn: aiosqlite.Connection) -> None:
         )
         await conn.commit()
         removed = count - MAX_LOGS
-        logger.info("Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
+        logger.info(
+            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
 
 
 async def init_db() -> None:
