@@ -47,13 +47,15 @@
 4. [Полный сценарий использования](#полный-сценарий-использования) ← главное
 5. [Цели: WebSocket и HTTP](#цели-websocket-и-http)
 6. [Типы правил](#типы-правил)
-7. [Вкладка «Сообщения»](#вкладка-сообщения)
+7. [Вкладка «Шаблоны»](#вкладка-сообщения)
 8. [Диагностика проблем](#диагностика-проблем)
 9. [Управление CA-сертификатом](#управление-ca-сертификатом)
 10. [Другие способы запуска mitmproxy](#другие-способы-запуска-mitmproxy)
 11. [Переменные окружения](#переменные-окружения)
-12. [Структура проекта](#структура-проекта)
-13. [Лицензия](#лицензия)
+12. [Безопасность](#безопасность)
+13. [Разработка](#разработка)
+14. [Структура проекта](#структура-проекта)
+15. [Лицензия](#лицензия)
 
 ---
 
@@ -594,38 +596,131 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 
 ## Переменные окружения
 
-| Сервис    | Переменная    | По умолчанию          | Назначение                          |
-|-----------|---------------|-----------------------|-------------------------------------|
-| compose   | `UI_PORT`     | `8888`                | хост-порт веб-интерфейса (→ 8000)   |
-| compose   | `PROXY_PORT`  | `8887`                | хост-порт прокси (→ 8080)           |
-| backend   | `DB_PATH`     | `/data/app.db`        | путь к файлу SQLite                 |
-| mitmproxy | `BACKEND_URL` | `http://backend:8000` | адрес backend для правил и логов    |
-| mitmproxy | `RULES_TTL`   | `2.0`                 | TTL кэша правил в аддоне (сек)       |
+Все переменные можно задать через файл `.env` (скопируйте `.env.example`) или
+передать при запуске: `API_TOKEN=secret123 docker compose up -d`.
+
+| Сервис    | Переменная       | По умолчанию              | Назначение                                   |
+|-----------|------------------|---------------------------|-----------------------------------------------|
+| compose   | `UI_PORT`        | `8888`                    | хост-порт веб-интерфейса (→ 8000)              |
+| compose   | `PROXY_PORT`     | `8887`                    | хост-порт прокси (→ 8080)                     |
+| backend   | `API_TOKEN`      | *(пусто)*                 | Bearer-токен для аутентификации UI → API. Пусто = без auth |
+| backend   | `INTERNAL_TOKEN` | *(пусто)*                 | токен для внутреннего API (аддон → backend). Должен совпадать в обоих контейнерах |
+| backend   | `CORS_ORIGINS`   | `http://localhost:8888`  | разрешённые CORS origins (через запятую)       |
+| backend   | `DB_PATH`        | `/data/app.db`            | путь к файлу SQLite                            |
+| backend   | `MAX_LOGS`       | `50000`                   | максимальное количество строк в таблице логов. 0 = отключить retention |
+| mitmproxy | `BACKEND_URL`    | `http://backend:8000`     | адрес backend для правил и логов               |
+| mitmproxy | `RULES_TTL`      | `2.0`                     | TTL кэша правил в аддоне (сек)                 |
+| mitmproxy | `INTERNAL_TOKEN` | *(пусто)*                 | токен для авторизации на backend (должен совпадать с backend) |
 
 > `UI_PORT` / `PROXY_PORT` меняют только хост-порты; внутри контейнеров сервисы
 > слушают 8000 и 8080, поэтому `BACKEND_URL` менять не нужно.
+
+> Генерация токенов: `openssl rand -hex 32`
+
+---
+
+## Безопасность
+
+По умолчанию инструмент работает **без аутентификации** — удобно для локальной
+разработки. Для развёртывания в общей сети рекомендуется включить защиту:
+
+1. **Аутентификация API** — задайте `API_TOKEN` и `INTERNAL_TOKEN` в `.env`.
+   UI автоматически передаёт токен в заголовке `Authorization: Bearer …`.
+   Аддон mitmproxy использует `INTERNAL_TOKEN` для внутренних запросов.
+2. **CORS** — задайте `CORS_ORIGINS` с адресом вашего UI (по умолчанию `http://localhost:8888`).
+3. **Прокси привязан к localhost** — по умолчанию порт прокси `8887` слушает только
+   `127.0.0.1` и недоступен из сети.
+4. **Retention логов** — при `MAX_LOGS=50000` (по умолчанию) старые записи
+   удаляются при старте, предотвращая бесконечный рост базы.
+5. **HTTP-заголовки безопасности** — все ответы включают `X-Content-Type-Options`,
+   `X-Frame-Options`, `Referrer-Policy`.
+6. **Эндпоинт здоровья** — `GET /api/health` возвращает `{"status": "ok"}`
+   (используется Docker healthcheck, не требует авторизации).
+
+---
+
+## Разработка
+
+Для повседневной разработки используйте **Makefile**:
+
+```bash
+make help          # показать все команды
+make up            # запустить контейнеры
+make down          # остановить
+make build         # пересобрать и запустить
+make test          # запустить тесты (pytest)
+make lint          # проверить код (ruff check + mypy)
+make format        # отформатировать код (ruff format)
+make typecheck     # проверка типов (mypy)
+make logs          # логи контейнеров (follow)
+```
+
+### Инструменты качества кода
+
+- **ruff** — linter + formatter (конфигурация в `pyproject.toml`)
+- **mypy** — проверка типов (strict mode для нового кода)
+- **pytest** — тесты (unit + integration + addon)
+- **GitHub Actions** — CI pipeline: lint → typecheck → test на push/PR
+- **pre-commit** — хуки перед коммитом (`.pre-commit-config.yaml`)
+
+### Тесты
+
+```bash
+make test          # или: cd backend && python -m pytest tests/ -v
+```
+
+Тестовые файлы: `backend/tests/test_api.py`, `test_phase0.py`, `test_phase1.py`,
+`test_addon.py`, `test_integration.py`.
 
 ---
 
 ## Структура проекта
 
 ```
-docker-compose.yml         # два сервиса + тома (db-data, mitm-certs)
+docker-compose.yml              # два сервиса + тома (db-data, mitm-certs)
+.env.example                    # шаблон переменных окружения
+Makefile                        # команды для разработки
+pyproject.toml                  # конфигурация ruff + mypy
+.github/workflows/ci.yml        # GitHub Actions CI/CD
 backend/
   Dockerfile
   requirements.txt
   app/
-    main.py                # FastAPI: маршруты, WS-менеджер, статика
-    database.py            # SQLite: схема, миграции, сиды настроек
-    crud.py                # запросы к БД
-    models.py              # pydantic-схемы
+    main.py                     # FastAPI: фабрика, lifespan, middleware
+    routers/
+      rules.py                  # /api/rules
+      settings.py               # /api/settings
+      logs.py                   # /api/logs
+      messages.py               # /api/messages
+      internal.py               # /api/internal/*
+    ws.py                       # ConnectionManager (WebSocket-стрим)
+    services.py                 # группировка правил, приведение значений
+    database.py                 # SQLite: схема, пул, миграции, retention
+    crud.py                     # SQL-запросы
+    models.py                   # Pydantic-схемы
+  tests/
+    test_api.py                 # базовые API-тесты
+    test_phase0.py              # тесты безопасности (auth, CORS, retention)
+    test_phase1.py              # тесты фундамента (health, pool, index)
+    test_addon.py               # unit-тесты аддона (правила, пути, кэш)
+    test_integration.py         # интеграционные тесты (full flow)
   static/
-    index.html             # UI (Tailwind CDN)
-    app.js                 # клиентская логика
+    index.html                  # UI (Tailwind CDN)
+    app.js                      # ES module: точка входа (~250 строк)
+    modules/
+      api.js                    # fetch-обёртка с auth
+      state.js                  # глобальное состояние
+      traffic.js                # логи, WS-соединение, traffic rail
+      rules.js                  # CRUD правил, формы, bulk-действия
+      targets.js                # CRUD целей, таблица
+      templates.js              # редактор шаблонов, CRUD сообщений
+      utils.js                  # утилиты: DOM, JSON, подсветка
+      i18n.js                   # локализация RU/EN
+    i18n.js                     # (legacy, оставлен для совместимости)
 mitmproxy/
   Dockerfile
   requirements.txt
-  addon.py                 # аддон: перехват WS и HTTP, подмена, общение с backend
+  addon.py                      # аддон: перехват WS и HTTP, подмена, общение с backend
 ```
 
 ---
