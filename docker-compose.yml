@@ -6,6 +6,10 @@ services:
       - "${UI_PORT:-8888}:8000"   # веб-интерфейс + API (хост-порт можно переопределить: UI_PORT=9000)
     environment:
       - DB_PATH=/data/app.db
+      - API_TOKEN=${API_TOKEN:-}          # токен для аутентификации API (пусто = без auth)
+      - INTERNAL_TOKEN=${INTERNAL_TOKEN:-} # токен для внутреннего API аддона (пусто = без auth)
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8888}
+      - MAX_LOGS=${MAX_LOGS:-50000}       # максимальное количество строк в таблице логов
     volumes:
       - db-data:/data
       - ./INTERFACE.md:/app/INTERFACE.md:ro
@@ -16,10 +20,11 @@ services:
     container_name: wsi-mitmproxy
     user: root                       # entrypoint образа сделает chown ~/.mitmproxy и сбросит права
     ports:
-      - "${PROXY_PORT:-8887}:8080"   # HTTP/WS-прокси (хост-порт можно переопределить: PROXY_PORT=9090)
+      - "127.0.0.1:${PROXY_PORT:-8887}:8080"   # HTTP/WS-прокси — привязан к localhost (S-002)
     environment:
       - BACKEND_URL=http://backend:8000
       - RULES_TTL=2.0
+      - INTERNAL_TOKEN=${INTERNAL_TOKEN:-} # токен для авторизации на backend
     volumes:
       - mitm-certs:/home/mitmproxy/.mitmproxy   # CA-сертификаты (для установки на клиенте)
     depends_on:

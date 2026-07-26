@@ -1,9 +1,9 @@
 """Общее окружение для тестов: временная БД + HTTP-клиент к FastAPI."""
 
 import os
+import pathlib
 import sys
 import tempfile
-import pathlib
 
 import pytest_asyncio
 
@@ -14,10 +14,10 @@ os.environ["DB_PATH"] = str(pathlib.Path(_tmp_dir) / "test.db")
 # Добавляем backend/ в sys.path, чтобы был доступен пакет app.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+import httpx  # noqa: E402
+
 from app import database  # noqa: E402
 from app.main import app  # noqa: E402
-
-import httpx  # noqa: E402
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -27,12 +27,9 @@ async def fresh_db():
     yield
     # Очищаем таблицы между тестами.
     conn = await database.get_db()
-    try:
-        for table in ("rules", "logs", "settings", "messages"):
-            await conn.execute(f"DELETE FROM {table}")
-        await conn.commit()
-    finally:
-        await conn.close()
+    for table in ("rules", "logs", "settings", "messages"):
+        await conn.execute(f"DELETE FROM {table}")
+    await conn.commit()
 
 
 @pytest_asyncio.fixture

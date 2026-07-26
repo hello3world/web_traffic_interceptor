@@ -1,12 +1,17 @@
 """Запросы к БД для правил, логов, настроек сокетов и сохранённых сообщений."""
 
 import json
-from typing import Optional
+
 import aiosqlite
 
 from .models import (
-    RuleCreate, RuleUpdate, LogIn, SettingCreate, SettingUpdate,
-    MessageCreate, MessageUpdate,
+    LogIn,
+    MessageCreate,
+    MessageUpdate,
+    RuleCreate,
+    RuleUpdate,
+    SettingCreate,
+    SettingUpdate,
 )
 
 
@@ -19,7 +24,7 @@ async def list_rules(db: aiosqlite.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def get_rule(db: aiosqlite.Connection, rule_id: int) -> Optional[dict]:
+async def get_rule(db: aiosqlite.Connection, rule_id: int) -> dict | None:
     cur = await db.execute("SELECT * FROM rules WHERE id = ?", (rule_id,))
     row = await cur.fetchone()
     return dict(row) if row else None
@@ -42,17 +47,19 @@ async def create_rule(db: aiosqlite.Connection, rule: RuleCreate) -> dict:
         ),
     )
     await db.commit()
-    return await get_rule(db, cur.lastrowid)
+    assert cur.lastrowid is not None
+    result = await get_rule(db, cur.lastrowid)
+    assert result is not None
+    return result
 
 
-async def update_rule(
-    db: aiosqlite.Connection, rule_id: int, patch: RuleUpdate
-) -> Optional[dict]:
+async def update_rule(db: aiosqlite.Connection, rule_id: int, patch: RuleUpdate) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if not fields:
         return await get_rule(db, rule_id)
     if "enabled" in fields:
         fields["enabled"] = int(fields["enabled"])
+    # S-009: f-string безопасен — имена колонок берутся из Pydantic-модели, а не из пользовательского ввода.
     assignments = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [rule_id]
     await db.execute(f"UPDATE rules SET {assignments} WHERE id = ?", values)
@@ -84,6 +91,7 @@ async def create_setting(db: aiosqlite.Connection, s: SettingCreate) -> dict:
     await db.commit()
     cur = await db.execute("SELECT * FROM settings WHERE socket = ?", (s.socket,))
     row = await cur.fetchone()
+    assert row is not None
     return dict(row)
 
 
@@ -97,16 +105,15 @@ async def delete_setting(db: aiosqlite.Connection, socket: str) -> bool:
 
 async def update_setting(
     db: aiosqlite.Connection, socket: str, patch: SettingUpdate
-) -> Optional[dict]:
+) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
         if "enabled" in fields:
             fields["enabled"] = int(fields["enabled"])
+        # S-009: f-string безопасен — имена колонок берутся из Pydantic-модели, а не из пользовательского ввода.
         assignments = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values()) + [socket]
-        await db.execute(
-            f"UPDATE settings SET {assignments} WHERE socket = ?", values
-        )
+        await db.execute(f"UPDATE settings SET {assignments} WHERE socket = ?", values)
         await db.commit()
     cur = await db.execute("SELECT * FROM settings WHERE socket = ?", (socket,))
     row = await cur.fetchone()
@@ -120,8 +127,15 @@ async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
     cur = await db.execute(
         """INSERT INTO logs (socket, url, changed, before_json, after_json, event, kind)
            VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (log.socket, log.url, int(log.changed),
-         log.before_json, log.after_json, log.event, log.kind),
+        (
+            log.socket,
+            log.url,
+            int(log.changed),
+            log.before_json,
+            log.after_json,
+            log.event,
+            log.kind,
+        ),
     )
     # Диагностика (S4-1): инкрементим match_count для правил, которые сработали.
     if log.changed_paths:
@@ -137,17 +151,19 @@ async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
             [log.socket] + list(changed) + list(changed),
         )
     await db.commit()
+    assert cur.lastrowid is not None
     row_cur = await db.execute("SELECT * FROM logs WHERE id = ?", (cur.lastrowid,))
     row = await row_cur.fetchone()
+    assert row is not None
     return dict(row)
 
 
 async def list_logs(
     db: aiosqlite.Connection,
     limit: int = 100,
-    socket: Optional[str] = None,
+    socket: str | None = None,
     changed_only: bool = False,
-    kind: Optional[str] = None,
+    kind: str | None = None,
 ) -> list[dict]:
     query = "SELECT * FROM logs"
     conditions = []
@@ -167,7 +183,7 @@ async def list_logs(
     cur = await db.execute(query, params)
     rows = await cur.fetchall()
     # Отдаём в хронологическом порядке (старые -> новые).
-    return [dict(r) for r in reversed(rows)]
+    return [dict(r) for r in reversed(list(rows))]
 
 
 async def clear_logs(db: aiosqlite.Connection) -> int:
@@ -185,7 +201,7 @@ async def list_messages(db: aiosqlite.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def get_message(db: aiosqlite.Connection, message_id: int) -> Optional[dict]:
+async def get_message(db: aiosqlite.Connection, message_id: int) -> dict | None:
     cur = await db.execute("SELECT * FROM messages WHERE id = ?", (message_id,))
     row = await cur.fetchone()
     return dict(row) if row else None
@@ -195,28 +211,26 @@ async def create_message(db: aiosqlite.Connection, msg: MessageCreate) -> dict:
     cur = await db.execute(
         """INSERT INTO messages (name, socket, raw_json, edited_json, kind, direction)
            VALUES (?, ?, ?, ?, ?, ?)""",
-        (msg.name, msg.socket, msg.raw_json,
-         msg.edited_json, msg.kind, msg.direction),
+        (msg.name, msg.socket, msg.raw_json, msg.edited_json, msg.kind, msg.direction),
     )
     await db.commit()
-    return await get_message(db, cur.lastrowid)
+    assert cur.lastrowid is not None
+    result = await get_message(db, cur.lastrowid)
+    assert result is not None
+    return result
 
 
 async def update_message(
     db: aiosqlite.Connection, message_id: int, patch: MessageUpdate
-) -> Optional[dict]:
+) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
         fields["updated_at"] = None  # перепишем ниже через datetime('now')
         assignments = ", ".join(
-            "updated_at = datetime('now')" if k == "updated_at" else f"{k} = ?"
-            for k in fields
+            "updated_at = datetime('now')" if k == "updated_at" else f"{k} = ?" for k in fields
         )
-        values = [v for k, v in fields.items() if k != "updated_at"] + \
-            [message_id]
-        await db.execute(
-            f"UPDATE messages SET {assignments} WHERE id = ?", values
-        )
+        values = [v for k, v in fields.items() if k != "updated_at"] + [message_id]
+        await db.execute(f"UPDATE messages SET {assignments} WHERE id = ?", values)
         await db.commit()
     return await get_message(db, message_id)
 
@@ -302,6 +316,7 @@ async def generate_path_rules(
                VALUES (?, 'set_path', ?, NULL, ?, ?, ?, 1)""",
             (socket, path, new_value, value_type, direction),
         )
+        assert cur.lastrowid is not None
         r = await get_rule(db, cur.lastrowid)
         if r:
             created.append(r)

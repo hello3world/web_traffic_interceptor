@@ -1,6 +1,7 @@
 """Pydantic-схемы запросов/ответов API."""
 
-from typing import Optional, Literal
+from typing import Literal
+
 from pydantic import BaseModel
 
 RuleType = Literal["set_key", "replace_value", "set_path", "set_body"]
@@ -13,8 +14,8 @@ MessageKind = Literal["websocket", "http"]
 class RuleBase(BaseModel):
     socket: str
     rule_type: RuleType
-    match_key: Optional[str] = None
-    match_value: Optional[str] = None
+    match_key: str | None = None
+    match_value: str | None = None
     new_value: str
     value_type: ValueType = "string"
     # направление применения (актуально для HTTP): запрос / ответ / оба
@@ -27,21 +28,21 @@ class RuleCreate(RuleBase):
 
 
 class RuleUpdate(BaseModel):
-    socket: Optional[str] = None
-    rule_type: Optional[RuleType] = None
-    match_key: Optional[str] = None
-    match_value: Optional[str] = None
-    new_value: Optional[str] = None
-    value_type: Optional[ValueType] = None
-    direction: Optional[Direction] = None
-    enabled: Optional[bool] = None
+    socket: str | None = None
+    rule_type: RuleType | None = None
+    match_key: str | None = None
+    match_value: str | None = None
+    new_value: str | None = None
+    value_type: ValueType | None = None
+    direction: Direction | None = None
+    enabled: bool | None = None
 
 
 class Rule(RuleBase):
     id: int
     created_at: str
     match_count: int = 0
-    last_match_at: Optional[str] = None
+    last_match_at: str | None = None
 
 
 class Setting(BaseModel):
@@ -49,38 +50,40 @@ class Setting(BaseModel):
     url_match: str
     enabled: bool = True
     kind: Kind = "ws"
-    method: Optional[str] = None
+    method: str | None = None
 
 
 class SettingCreate(BaseModel):
     """Создание новой цели (WebSocket или HTTP)."""
+
     socket: str
     url_match: str
     enabled: bool = True
     kind: Kind = "ws"
-    method: Optional[str] = None
+    method: str | None = None
 
 
 class SettingUpdate(BaseModel):
-    url_match: Optional[str] = None
-    enabled: Optional[bool] = None
-    kind: Optional[Kind] = None
-    method: Optional[str] = None
+    url_match: str | None = None
+    enabled: bool | None = None
+    kind: Kind | None = None
+    method: str | None = None
 
 
 class LogIn(BaseModel):
     """Запись, которую пушит аддон mitmproxy."""
+
     socket: str
-    url: Optional[str] = None
+    url: str | None = None
     changed: bool = False
-    before_json: Optional[str] = None
-    after_json: Optional[str] = None
+    before_json: str | None = None
+    after_json: str | None = None
     # тип события: WS — "message"/"connect"/"disconnect"; HTTP — "request"/"response"
     event: str = "message"
     # тип трафика: "ws" | "http"
     kind: str = "ws"
     # пути, которые были изменены правилами (для диагностики S4-1)
-    changed_paths: Optional[list[str]] = None
+    changed_paths: list[str] | None = None
 
 
 class LogOut(LogIn):
@@ -93,7 +96,7 @@ class LogOut(LogIn):
 # --------------------------------------------------------------------------
 class MessageBase(BaseModel):
     name: str
-    socket: Optional[str] = None
+    socket: str | None = None
     # исходный (сырой) кадр и отредактированный пользователем вариант — оба JSON-строки
     raw_json: str
     edited_json: str
@@ -107,12 +110,12 @@ class MessageCreate(MessageBase):
 
 
 class MessageUpdate(BaseModel):
-    name: Optional[str] = None
-    socket: Optional[str] = None
-    raw_json: Optional[str] = None
-    edited_json: Optional[str] = None
-    kind: Optional[MessageKind] = None
-    direction: Optional[Direction] = None
+    name: str | None = None
+    socket: str | None = None
+    raw_json: str | None = None
+    edited_json: str | None = None
+    kind: MessageKind | None = None
+    direction: Direction | None = None
 
 
 class Message(MessageBase):

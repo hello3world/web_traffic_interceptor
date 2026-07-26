@@ -19,19 +19,34 @@ pytestmark = pytest.mark.asyncio
 # Вспомогательные
 # --------------------------------------------------------------------------
 async def create_target(client, socket="Test WS", url="/ws/test", kind="ws", method=None):
-    resp = await client.post("/api/settings", json={
-        "socket": socket, "url_match": url, "enabled": True, "kind": kind, "method": method,
-    })
+    resp = await client.post(
+        "/api/settings",
+        json={
+            "socket": socket,
+            "url_match": url,
+            "enabled": True,
+            "kind": kind,
+            "method": method,
+        },
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()
 
 
-async def create_template(client, name, socket, raw, edited=None, direction="both", kind="websocket"):
-    resp = await client.post("/api/messages", json={
-        "name": name, "socket": socket,
-        "raw_json": json.dumps(raw), "edited_json": json.dumps(edited or raw),
-        "kind": kind, "direction": direction,
-    })
+async def create_template(
+    client, name, socket, raw, edited=None, direction="both", kind="websocket"
+):
+    resp = await client.post(
+        "/api/messages",
+        json={
+            "name": name,
+            "socket": socket,
+            "raw_json": json.dumps(raw),
+            "edited_json": json.dumps(edited or raw),
+            "kind": kind,
+            "direction": direction,
+        },
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -76,12 +91,19 @@ class TestSetBodyRule:
         """Правило set_body: match_key/match_value null, value_type json."""
         await create_target(client, "WS1", "/ws1")
         body = {"status": "online", "items": [1, 2, 3]}
-        resp = await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_body",
-            "match_key": None, "match_value": None,
-            "new_value": json.dumps(body), "value_type": "json",
-            "direction": "both", "enabled": True,
-        })
+        resp = await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_body",
+                "match_key": None,
+                "match_value": None,
+                "new_value": json.dumps(body),
+                "value_type": "json",
+                "direction": "both",
+                "enabled": True,
+            },
+        )
         assert resp.status_code == 200, resp.text
         rule = resp.json()
         assert rule["rule_type"] == "set_body"
@@ -95,10 +117,15 @@ class TestSetBodyRule:
         await create_target(client, "WS1", "/ws1")
         # Некорректный JSON в new_value — бэкенд принимает как строку,
         # но _cast_value вернёт сырую строку (не сломает аддон).
-        resp = await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_body",
-            "new_value": "{invalid", "value_type": "json",
-        })
+        resp = await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_body",
+                "new_value": "{invalid",
+                "value_type": "json",
+            },
+        )
         assert resp.status_code == 200
         rule = resp.json()
         assert rule["new_value"] == "{invalid"
@@ -107,11 +134,16 @@ class TestSetBodyRule:
         """Направление set_body сохраняется (request/response/both)."""
         await create_target(client, "HTTP1", "/api", kind="http", method="GET")
         for direction in ("request", "response", "both"):
-            resp = await client.post("/api/rules", json={
-                "socket": "HTTP1", "rule_type": "set_body",
-                "new_value": '{"ok":true}', "value_type": "json",
-                "direction": direction,
-            })
+            resp = await client.post(
+                "/api/rules",
+                json={
+                    "socket": "HTTP1",
+                    "rule_type": "set_body",
+                    "new_value": '{"ok":true}',
+                    "value_type": "json",
+                    "direction": direction,
+                },
+            )
             assert resp.status_code == 200
             assert resp.json()["direction"] == direction
 
@@ -119,11 +151,16 @@ class TestSetBodyRule:
         """Внутренний API отдаёт set_body как body для обоих направлений."""
         await create_target(client, "WS1", "/ws1")
         body = {"level": 99}
-        await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_body",
-            "new_value": json.dumps(body), "value_type": "json",
-            "direction": "both",
-        })
+        await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_body",
+                "new_value": json.dumps(body),
+                "value_type": "json",
+                "direction": "both",
+            },
+        )
         resp = await client.get("/api/internal/rules")
         grouped = resp.json()
         assert "WS1" in grouped
@@ -134,11 +171,16 @@ class TestSetBodyRule:
         """set_body с direction=response попадает только в response."""
         await create_target(client, "H1", "/api", kind="http")
         body = {"patched": True}
-        await client.post("/api/rules", json={
-            "socket": "H1", "rule_type": "set_body",
-            "new_value": json.dumps(body), "value_type": "json",
-            "direction": "response",
-        })
+        await client.post(
+            "/api/rules",
+            json={
+                "socket": "H1",
+                "rule_type": "set_body",
+                "new_value": json.dumps(body),
+                "value_type": "json",
+                "direction": "response",
+            },
+        )
         grouped = (await client.get("/api/internal/rules")).json()
         assert grouped["H1"]["response"]["body"] == body
         assert grouped["H1"]["request"]["body"] is None
@@ -146,10 +188,16 @@ class TestSetBodyRule:
     async def test_disabled_set_body_not_in_internal(self, client):
         """Отключённое set_body-правило не попадает во внутренний API."""
         await create_target(client, "WS1", "/ws1")
-        resp = await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_body",
-            "new_value": '{"x":1}', "value_type": "json", "enabled": False,
-        })
+        await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_body",
+                "new_value": '{"x":1}',
+                "value_type": "json",
+                "enabled": False,
+            },
+        )
         grouped = (await client.get("/api/internal/rules")).json()
         assert grouped["WS1"]["response"]["body"] is None
 
@@ -160,30 +208,49 @@ class TestSetBodyRule:
 class TestRulesCRUD:
     async def test_create_and_list(self, client):
         await create_target(client, "WS1", "/ws1")
-        await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_path",
-            "match_key": "device.status", "new_value": "online",
-            "value_type": "string",
-        })
+        await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_path",
+                "match_key": "device.status",
+                "new_value": "online",
+                "value_type": "string",
+            },
+        )
         rules = (await client.get("/api/rules")).json()
         assert len(rules) == 1
         assert rules[0]["match_key"] == "device.status"
 
     async def test_update_toggle(self, client):
         await create_target(client, "WS1", "/ws1")
-        r = (await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_key",
-            "match_key": "status", "new_value": "vip",
-        })).json()
+        r = (
+            await client.post(
+                "/api/rules",
+                json={
+                    "socket": "WS1",
+                    "rule_type": "set_key",
+                    "match_key": "status",
+                    "new_value": "vip",
+                },
+            )
+        ).json()
         upd = (await client.put(f"/api/rules/{r['id']}", json={"enabled": False})).json()
         assert not upd["enabled"]  # SQLite хранит как 0/1
 
     async def test_delete(self, client):
         await create_target(client, "WS1", "/ws1")
-        r = (await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "replace_value",
-            "match_value": "offline", "new_value": "online",
-        })).json()
+        r = (
+            await client.post(
+                "/api/rules",
+                json={
+                    "socket": "WS1",
+                    "rule_type": "replace_value",
+                    "match_value": "offline",
+                    "new_value": "online",
+                },
+            )
+        ).json()
         resp = await client.delete(f"/api/rules/{r['id']}")
         assert resp.status_code == 200
         assert (await client.get("/api/rules")).json() == []
@@ -199,16 +266,24 @@ class TestRulesCRUD:
 class TestSettingsCRUD:
     async def test_create_duplicate_409(self, client):
         await create_target(client, "Dup", "/dup")
-        resp = await client.post("/api/settings", json={
-            "socket": "Dup", "url_match": "/dup2",
-        })
+        resp = await client.post(
+            "/api/settings",
+            json={
+                "socket": "Dup",
+                "url_match": "/dup2",
+            },
+        )
         assert resp.status_code == 409
 
     async def test_update_url_and_method(self, client):
         await create_target(client, "H1", "/old", kind="http", method="GET")
-        resp = await client.put("/api/settings/H1", json={
-            "url_match": "/new", "method": "POST",
-        })
+        resp = await client.put(
+            "/api/settings/H1",
+            json={
+                "url_match": "/new",
+                "method": "POST",
+            },
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert data["url_match"] == "/new"
@@ -216,10 +291,15 @@ class TestSettingsCRUD:
 
     async def test_delete_cascades_rules(self, client):
         await create_target(client, "WS1", "/ws1")
-        await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_key",
-            "match_key": "a", "new_value": "b",
-        })
+        await client.post(
+            "/api/rules",
+            json={
+                "socket": "WS1",
+                "rule_type": "set_key",
+                "match_key": "a",
+                "new_value": "b",
+            },
+        )
         await client.delete("/api/settings/WS1")
         assert (await client.get("/api/rules")).json() == []
 
@@ -232,7 +312,9 @@ class TestGenerateRules:
         """По умолчанию — правила только для изменённых полей."""
         await create_target(client, "WS1", "/ws1")
         msg = await create_template(
-            client, "T", "WS1",
+            client,
+            "T",
+            "WS1",
             raw={"a": 1, "b": 2},
             edited={"a": 1, "b": 99},
         )
@@ -253,7 +335,11 @@ class TestGenerateRules:
         """Повторная генерация не дублирует правила (upsert по пути)."""
         await create_target(client, "WS1", "/ws1")
         msg = await create_template(
-            client, "T", "WS1", raw={"a": 1}, edited={"a": 5},
+            client,
+            "T",
+            "WS1",
+            raw={"a": 1},
+            edited={"a": 5},
         )
         await client.post(f"/api/messages/{msg['id']}/generate-rules")
         await client.post(f"/api/messages/{msg['id']}/generate-rules")
@@ -272,15 +358,27 @@ class TestGenerateRules:
 # --------------------------------------------------------------------------
 class TestLogs:
     async def test_insert_and_filter(self, client):
-        await client.post("/api/internal/logs", json={
-            "socket": "WS1", "event": "message", "kind": "ws",
-            "before_json": '{"a":1}', "changed": False,
-        })
-        await client.post("/api/internal/logs", json={
-            "socket": "WS1", "event": "response", "kind": "http",
-            "before_json": '{"b":2}', "changed": True,
-            "after_json": '{"b":3}',
-        })
+        await client.post(
+            "/api/internal/logs",
+            json={
+                "socket": "WS1",
+                "event": "message",
+                "kind": "ws",
+                "before_json": '{"a":1}',
+                "changed": False,
+            },
+        )
+        await client.post(
+            "/api/internal/logs",
+            json={
+                "socket": "WS1",
+                "event": "response",
+                "kind": "http",
+                "before_json": '{"b":2}',
+                "changed": True,
+                "after_json": '{"b":3}',
+            },
+        )
         all_logs = (await client.get("/api/logs")).json()
         assert len(all_logs) == 2
         http_logs = (await client.get("/api/logs?kind=http")).json()
@@ -291,14 +389,25 @@ class TestLogs:
     async def test_match_count_increment(self, client):
         """Диагностика: match_count растёт при changed_paths."""
         await create_target(client, "WS1", "/ws1")
-        r = (await client.post("/api/rules", json={
-            "socket": "WS1", "rule_type": "set_path",
-            "match_key": "status", "new_value": "on",
-        })).json()
-        await client.post("/api/internal/logs", json={
-            "socket": "WS1", "changed": True,
-            "changed_paths": ["status"],
-        })
+        r = (
+            await client.post(
+                "/api/rules",
+                json={
+                    "socket": "WS1",
+                    "rule_type": "set_path",
+                    "match_key": "status",
+                    "new_value": "on",
+                },
+            )
+        ).json()
+        await client.post(
+            "/api/internal/logs",
+            json={
+                "socket": "WS1",
+                "changed": True,
+                "changed_paths": ["status"],
+            },
+        )
         rules = (await client.get("/api/rules")).json()
         target = [x for x in rules if x["id"] == r["id"]][0]
         assert target["match_count"] == 1

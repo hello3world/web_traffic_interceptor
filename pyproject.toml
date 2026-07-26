@@ -1,0 +1,59 @@
+[project]
+name = "webtraffic-interceptor"
+version = "1.0.0"
+description = "WebTraffic Interceptor — proxy-инструмент для перехвата и модификации WS/HTTP трафика"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# Backend и mitmproxy — основные директории с Python-кодом.
+src = ["backend/app", "mitmproxy"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # isort
+    "B",     # flake8-bugbear
+    "UP",    # pyupgrade
+    "S",     # flake8-bandit (security)
+    "T20",   # flake8-print
+    "SIM",   # flake8-simplify
+]
+ignore = [
+    "S101",   # assert — используется в тестах
+    "S104",   # hardcoded-bind-all-interfaces — 0.0.0.0 в uvicorn CMD
+    "S608",   # possible-sql-injection — f-string в crud.py задокументированы (S-009)
+    "S311",   # non-cryptographic-random — не используется для security
+    "B008",   # function-call-in-default-argument — FastAPI Depends()
+    "E501",   # line-too-long — ruff format управляет длиной строк
+    "SIM108",  # ternary — if/else блок иногда читаемее тернарного оператора
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106"]
+"**/mitmproxy/**" = ["T201", "S310"]  # print() и urllib.request — штатное использование в аддоне
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true
+
+# --- mypy ---
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+ignore_missing_imports = true
+exclude = [
+    "tests/",
+    "__pycache__/",
+    ".venv/",
+]

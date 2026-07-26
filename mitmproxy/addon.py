@@ -16,16 +16,17 @@ mitmproxy addon: перехват WebSocket-кадров (сервер -> кли
     mitmdump -s /app/addon.py
 
 Конфиг через переменные окружения:
-    BACKEND_URL  — базовый URL backend (по умолчанию http://backend:8000)
-    RULES_TTL    — сколько секунд кэшировать правила (по умолчанию 2.0)
+    BACKEND_URL      — базовый URL backend (по умолчанию http://backend:8000)
+    RULES_TTL        — сколько секунд кэшировать правила (по умолчанию 2.0)
+    INTERNAL_TOKEN   — токен для авторизации на backend (S-001)
 """
 
+import asyncio
+import json
+import logging
 import os
 import re
-import json
 import time
-import asyncio
-import logging
 import urllib.request
 
 from mitmproxy import http
@@ -34,23 +35,33 @@ logger = logging.getLogger(__name__)
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://backend:8000").rstrip("/")
 RULES_TTL = float(os.environ.get("RULES_TTL", "2.0"))
+INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "").strip()
 HTTP_TIMEOUT = 3.0
 
 # Метка для соединений, чей URL не совпал ни с одним url_match из настроек.
 UNKNOWN_SOCKET = "не распознан"
 
 
+def _auth_headers() -> dict:
+    """Вернуть заголовки авторизации, если токен задан (S-001)."""
+    if INTERNAL_TOKEN:
+        return {"Authorization": f"Bearer {INTERNAL_TOKEN}"}
+    return {}
+
+
 def _http_get_json(url: str, timeout: float = HTTP_TIMEOUT):
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    headers = {"Accept": "application/json"}
+    headers.update(_auth_headers())
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _http_post_json(url: str, payload: dict, timeout: float = HTTP_TIMEOUT) -> None:
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
-    )
+    headers = {"Content-Type": "application/json"}
+    headers.update(_auth_headers())
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         resp.read()
 
@@ -165,9 +176,7 @@ def apply_direction(data, dir_cfg: dict):
         return (data != body), body, ["__body__"] if data != body else []
     changed = False
     changed_paths = []
-    if apply_rules(
-        data, dir_cfg.get("set_keys", {}), dir_cfg.get("replace_values", {})
-    ):
+    if apply_rules(data, dir_cfg.get("set_keys", {}), dir_cfg.get("replace_values", {})):
         changed = True
     # точечные подмены по пути — после рекурсивных, чтобы иметь приоритет
     paths_changed, paths = apply_paths(data, dir_cfg.get("set_paths", {}))
@@ -193,14 +202,11 @@ class Interceptor:
             if self._rules_cache and (now - self._rules_ts) < RULES_TTL:
                 return self._rules_cache
             try:
-                data = await asyncio.to_thread(
-                    _http_get_json, f"{BACKEND_URL}/api/internal/rules"
-                )
+                data = await asyncio.to_thread(_http_get_json, f"{BACKEND_URL}/api/internal/rules")
                 self._rules_cache = data
                 self._rules_ts = time.monotonic()
             except Exception as exc:  # backend недоступен — не рушим прокси
-                logger.warning(
-                    "Не удалось получить правила из backend: %s", exc)
+                logger.warning("Не удалось получить правила из backend: %s", exc)
             return self._rules_cache
 
     def _detect_socket(self, url: str, rules: dict, kind: str = "ws", method=None):
@@ -212,21 +218,26 @@ class Interceptor:
         candidates = [
             (name, cfg.get("url_match", ""), cfg.get("method"))
             for name, cfg in rules.items()
-            if cfg.get("enabled", True) and cfg.get("url_match")
+            if cfg.get("enabled", True)
+            and cfg.get("url_match")
             and (cfg.get("kind") or "ws") == kind
         ]
         candidates.sort(key=lambda x: len(x[1]), reverse=True)
         for name, match, want_method in candidates:
             if match not in url:
                 continue
-            if kind == "http" and want_method:
-                if method is None or method.upper() != want_method.upper():
-                    continue
+            if (
+                kind == "http"
+                and want_method
+                and (method is None or method.upper() != want_method.upper())
+            ):
+                continue
             return name
         return None
 
-    async def _push_log(self, socket, url, changed, before, after,
-                        event="message", kind="ws", changed_paths=None) -> None:
+    async def _push_log(
+        self, socket, url, changed, before, after, event="message", kind="ws", changed_paths=None
+    ) -> None:
         try:
             await asyncio.to_thread(
                 _http_post_json,
@@ -285,19 +296,18 @@ class Interceptor:
 
         cfg = rules.get(socket, {})
         # WS: сервер→клиент — читаем букет response
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             message.text = after_text
             logger.info("[%s] изменено", socket)
         else:
             logger.info("[%s] без изменений", socket)
 
-        await self._push_log(socket, url, changed, raw, after_text, kind="ws",
-                             changed_paths=changed_paths)
+        await self._push_log(
+            socket, url, changed, raw, after_text, kind="ws", changed_paths=changed_paths
+        )
 
     # ---------------------------------------------------------------
     # HTTP-хуки: перехват тела запроса и ответа (JSON)
@@ -311,8 +321,7 @@ class Interceptor:
             return  # WebSocket-рукопожатие обрабатывается websocket_*
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
             return
         raw = flow.request.text
@@ -324,17 +333,22 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("request", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("request", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.request.text = after_text
             logger.info("[%s] request изменён", socket)
         await self._push_log(
-            socket, url, changed, raw, after_text, event="request", kind="http",
-            changed_paths=changed_paths)
+            socket,
+            url,
+            changed,
+            raw,
+            after_text,
+            event="request",
+            kind="http",
+            changed_paths=changed_paths,
+        )
 
     async def response(self, flow: http.HTTPFlow):
         if self._is_ws_handshake(flow):
@@ -343,8 +357,7 @@ class Interceptor:
             return
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
             return
         raw = flow.response.text
@@ -356,17 +369,22 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.response.text = after_text
             logger.info("[%s] response изменён", socket)
         await self._push_log(
-            socket, url, changed, raw, after_text, event="response", kind="http",
-            changed_paths=changed_paths)
+            socket,
+            url,
+            changed,
+            raw,
+            after_text,
+            event="response",
+            kind="http",
+            changed_paths=changed_paths,
+        )
 
 
 addons = [Interceptor()]

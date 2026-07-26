@@ -9,6 +9,10 @@ COPY addon.py /app/addon.py
 # (/home/mitmproxy/.mitmproxy) — этот каталог монтируется как том mitm-certs.
 EXPOSE 8080
 
+# Healthcheck: проверяем, что прокси слушает порт 8080.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python3 -c "import socket; s=socket.create_connection(('127.0.0.1',8080),timeout=3); s.close()" || exit 1
+
 # block_global=false — разрешаем клиентам подключаться с публичных IP.
 # По умолчанию mitmproxy блокирует такие соединения (защита от open proxy);
 # при доступе через удалённый/облачный хост клиент приходит с публичного IP.

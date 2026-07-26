@@ -1,0 +1,37 @@
+# --------------------------------------------------------------------------
+# WebTraffic Interceptor — Makefile
+# --------------------------------------------------------------------------
+# Основные команды для разработки и эксплуатации.
+# Использование: make <target>
+# --------------------------------------------------------------------------
+
+.PHONY: up down build test lint format typecheck logs help
+
+help: ## Показать эту справку
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
+		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+
+up: ## Запустить контейнеры
+	docker compose up -d
+
+down: ## Остановить контейнеры
+	docker compose down
+
+build: ## Пересобрать и запустить контейнеры
+	docker compose up -d --build backend mitmproxy
+
+test: ## Запустить тесты
+	cd backend && python -m pytest tests/ -v
+
+lint: ## Проверить код (ruff check + mypy)
+	ruff check backend/app/ backend/tests/ mitmproxy/
+	mypy backend/app/
+
+format: ## Отформатировать код (ruff format)
+	ruff format backend/app/ backend/tests/ mitmproxy/
+
+typecheck: ## Проверка типов (mypy)
+	mypy backend/app/
+
+logs: ## Логи контейнеров (follow)
+	docker compose logs -f
