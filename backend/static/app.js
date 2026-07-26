@@ -84,6 +84,28 @@ function toast(msg, kind = "ok") {
   setTimeout(() => t.remove(), 3000);
 }
 
+// Кастомный confirm-диалог (вместо нативного browser confirm).
+function confirmDialog(message) {
+  return new Promise((resolve) => {
+    const overlay = $("#confirmOverlay");
+    const msgEl = $("#confirmMsg");
+    const okBtn = $("#confirmOk");
+    const cancelBtn = $("#confirmCancel");
+    msgEl.textContent = message;
+    overlay.classList.add("show");
+    const cleanup = (result) => {
+      overlay.classList.remove("show");
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      overlay.onclick = null;
+      resolve(result);
+    };
+    okBtn.onclick = () => cleanup(true);
+    cancelBtn.onclick = () => cleanup(false);
+    overlay.onclick = (e) => { if (e.target === overlay) cleanup(false); };
+  });
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -661,17 +683,30 @@ function targetRow(setting, rules) {
           ? `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30" title="${esc(t("rules.disableSub"))}">⏸</button>`
           : `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30" title="${esc(t("rules.enableSub"))}">▶</button>`}
         <button data-openrules="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("targets.openRules"))}</button>
-        <button data-savesetting="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rules.save"))}</button>
+        <button data-savesetting="${esc(socket)}" disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rules.saveTarget"))}</button>
         <button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
       </div>
     </td>`;
 
-  tr.querySelector(`[data-savesetting="${cssEsc(socket)}"]`).addEventListener("click", async () => {
-    const url_match = tr.querySelector(`[data-url="${cssEsc(socket)}"]`).value.trim();
+  // Кнопка «Сохранить» — неактивна, пока есть несохранённые изменения.
+  const saveBtn = tr.querySelector(`[data-savesetting="${cssEsc(socket)}"]`);
+  const urlInput = tr.querySelector(`[data-url="${cssEsc(socket)}"]`);
+  const methodSel = tr.querySelector(`[data-method="${cssEsc(socket)}"]`);
+  const origUrl = urlInput.value;
+  const origMethod = methodSel ? methodSel.value : "";
+  function syncSaveBtn() {
+    const changed = urlInput.value !== origUrl || (methodSel && methodSel.value !== origMethod);
+    saveBtn.disabled = !changed;
+  }
+  urlInput.addEventListener("input", syncSaveBtn);
+  if (methodSel) methodSel.addEventListener("change", syncSaveBtn);
+
+  saveBtn.addEventListener("click", async () => {
+    if (!(await confirmDialog(t("rules.saveTargetConfirm")))) return;
+    const url_match = urlInput.value.trim();
     const body = { url_match };
     if (kind === "http") {
-      const ms = tr.querySelector(`[data-method="${cssEsc(socket)}"]`);
-      body.method = ms && ms.value ? ms.value : null;
+      body.method = methodSel && methodSel.value ? methodSel.value : null;
     }
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, {
@@ -689,7 +724,7 @@ function targetRow(setting, rules) {
     const confirmMsg = isEnabled
       ? t("rules.disableConfirm", { name: socket })
       : t("rules.enableConfirm", { name: socket });
-    if (!confirm(confirmMsg)) return;
+    if (!(await confirmDialog(confirmMsg))) return;
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, {
         method: "PUT",
@@ -705,7 +740,7 @@ function targetRow(setting, rules) {
   });
 
   tr.querySelector(`[data-deltarget="${cssEsc(socket)}"]`).addEventListener("click", async () => {
-    if (!confirm(t("rules.delTargetConfirm", { name: socket }))) return;
+    if (!(await confirmDialog(t("rules.delTargetConfirm", { name: socket })))) return;
     try {
       await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
       state.ruleSocket = "";
@@ -768,16 +803,20 @@ function rulesCard(socket, rules) {
       <label class="flex items-center gap-1 text-xs text-slate-400 cursor-pointer">
         <input type="checkbox" class="accent-emerald-500 rule-select-all" /> ${esc(t("rule.selectAll"))}
       </label>
-      <button data-bulk-enable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("rule.bulkEnable"))}</button>
-      <button data-bulk-disable class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-amber-500 hover:text-amber-300">${esc(t("rule.bulkDisable"))}</button>
-      <button data-bulk-delete class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400">${esc(t("rule.bulkDelete"))}</button>
+      <button data-bulk-enable disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rule.bulkEnable"))}</button>
+      <button data-bulk-disable disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-amber-500 hover:text-amber-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rule.bulkDisable"))}</button>
+      <button data-bulk-delete disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rule.bulkDelete"))}</button>
       <span data-sel-count class="ml-auto text-xs text-emerald-300/90 tabular-nums hidden"></span>`;
 
-    // Счётчик выбранных правил (чекбоксы добавляются позже — делегирование).
+    // Счётчик выбранных правил и активность кнопок массовых действий.
     function updateSelCount() {
       const n = content.querySelectorAll(".rule-select-chk:checked").length;
       const cnt = bulkBar.querySelector("[data-sel-count]");
-      if (n > 0) { cnt.textContent = t("rule.selectedCount", { n }); cnt.classList.remove("hidden"); }
+      const hasSel = n > 0;
+      bulkBar.querySelector("[data-bulk-enable]").disabled = !hasSel;
+      bulkBar.querySelector("[data-bulk-disable]").disabled = !hasSel;
+      bulkBar.querySelector("[data-bulk-delete]").disabled = !hasSel;
+      if (hasSel) { cnt.textContent = t("rule.selectedCount", { n }); cnt.classList.remove("hidden"); }
       else cnt.classList.add("hidden");
     }
     content.addEventListener("change", (e) => {
@@ -821,7 +860,7 @@ function rulesCard(socket, rules) {
     bulkBar.querySelector("[data-bulk-delete]").addEventListener("click", async () => {
       const ids = getSelectedIds();
       if (!ids.length) return;
-      if (!confirm(t("rule.bulkDeleteConfirm", { n: ids.length }))) return;
+      if (!(await confirmDialog(t("rule.bulkDeleteConfirm", { n: ids.length })))) return;
       try {
         await Promise.all(ids.map(id =>
           api(`/api/rules/${id}`, { method: "DELETE" })
@@ -1016,7 +1055,9 @@ function ruleRow(rule, overridden) {
       toast(err.message, "err");
     }
   });
-  row.querySelector(`[data-del="${rule.id}"]`).addEventListener("click", async () => {
+  row.querySelector(`[data-del="${rule.id}"]`).addEventListener("click", async (e) => {
+    e.stopPropagation();
+    if (!(await confirmDialog(t("rule.deleteConfirm")))) return;
     try {
       await api(`/api/rules/${rule.id}`, { method: "DELETE" });
       wrap.remove();
@@ -1509,6 +1550,7 @@ async function saveMessage() {
     }
     toast(t("tpl.saved"));
     loadMessages();
+    msgNew();
     return saved.id;
   } catch (e) {
     toast(e.message, "err");
@@ -1554,7 +1596,11 @@ function loadMessageIntoEditor(m) {
   editor.rawFlat = flatten(editor.raw);
   $("#msgName").value = m.name;
   $("#msgSocket").value = m.socket || "";
-  $("#msgDirection").value = m.direction || "both";
+  // Обновить dropdown направлений в зависимости от типа цели.
+  const kind = m.socket ? targetKind(m.socket) : "ws";
+  const dirSel = $("#msgDirection");
+  dirSel.innerHTML = dirOptions(kind);
+  dirSel.value = m.direction || "both";
   setTplEditorValue($("#msgRaw"), prettyJSON(m.raw_json));
   setTplEditorValue($("#msgEdited"), prettyJSON(m.edited_json));
   updateTplChangedCount();
@@ -1566,10 +1612,11 @@ function msgCard(m) {
   const badge = nameBadge(m.socket);
   const mkind = m.kind === "http" ? "http" : "ws";
   const kindCls = KIND_BADGE[mkind];
-  const dirLabels = { request: t("dir.request"), response: t("dir.response"), both: t("dir.both") };
-  const dirTag = mkind === "http"
-    ? `<span class="px-1.5 py-0.5 rounded border text-xs bg-orange-500/15 text-orange-300 border-orange-500/40">${esc(dirLabels[m.direction || "both"])}</span>`
-    : "";
+  const dirText = dirLabel(m.direction || "both", mkind === "http" ? "http" : "ws");
+  const dirColor = mkind === "http"
+    ? "bg-orange-500/15 text-orange-300 border-orange-500/40"
+    : "bg-sky-500/15 text-sky-300 border-sky-500/40";
+  const dirTag = `<span class="px-1.5 py-0.5 rounded border text-xs ${dirColor}">${esc(dirText)}</span>`;
   card.innerHTML = `
     <div class="flex items-center gap-2">
       <span class="font-medium text-slate-200 truncate">${esc(m.name)}</span>
@@ -1583,7 +1630,7 @@ function msgCard(m) {
     </div>`;
   card.querySelector(`[data-load="${m.id}"]`).addEventListener("click", () => loadMessageIntoEditor(m));
   card.querySelector(`[data-del="${m.id}"]`).addEventListener("click", async () => {
-    if (!confirm(t("tpl.delConfirm", { name: m.name }))) return;
+    if (!(await confirmDialog(t("tpl.delConfirm", { name: m.name })))) return;
     try {
       await api(`/api/messages/${m.id}`, { method: "DELETE" });
       if (editor.editingId === m.id) msgNew();
@@ -1612,7 +1659,7 @@ async function loadMessages() {
     if (delAllBtn) {
       delAllBtn.classList.remove("hidden");
       delAllBtn.onclick = async () => {
-        if (!confirm(t("tpl.deleteAllConfirm", { n: msgs.length }))) return;
+        if (!(await confirmDialog(t("tpl.deleteAllConfirm", { n: msgs.length })))) return;
         delAllBtn.disabled = true;
         try {
           for (const m of msgs) await api(`/api/messages/${m.id}`, { method: "DELETE" });
@@ -1671,7 +1718,7 @@ function init() {
   });
 
   $("#btnClear").addEventListener("click", async () => {
-    if (!confirm(t("logs.clearConfirm"))) return;
+    if (!(await confirmDialog(t("logs.clearConfirm")))) return;
     try {
       await api("/api/logs", { method: "DELETE" });
       state.logs = [];
@@ -1698,6 +1745,18 @@ function init() {
   $("#msgCopy").addEventListener("click", () => {
     setTplEditorValue($("#msgEdited"), $("#msgRaw").value);
     updateTplChangedCount();
+  });
+
+  // Динамическое обновление dropdown направлений в зависимости от типа цели (WS/HTTP).
+  $("#msgSocket").addEventListener("change", (e) => {
+    const socket = e.target.value;
+    const kind = socket ? targetKind(socket) : "ws";
+    const dirSel = $("#msgDirection");
+    const curDir = dirSel.value;
+    dirSel.innerHTML = dirOptions(kind);
+    // Восстановить предыдущее значение, если оно доступно в новом списке.
+    if ([...dirSel.options].some(o => o.value === curDir)) dirSel.value = curDir;
+    else dirSel.value = "both";
   });
 
   // Режим генерации правил: только изменённые поля (по умолчанию) или все поля шаблона.
