@@ -286,4 +286,5 @@ async def init_db() -> None:
         await pool.close()
         raise
     _pool = pool
-    logger.info("Database initialized (PostgreSQL): %s", DATABASE_URL.split("@")[-1])
+    logger.info("Database initialized (PostgreSQL): %s",
+                DATABASE_URL.split("@")[-1])
