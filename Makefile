@@ -5,7 +5,7 @@
 # Использование: make <target>
 # --------------------------------------------------------------------------
 
-.PHONY: up down build test lint format typecheck logs help
+.PHONY: up down build test lint format typecheck logs browser help
 
 help: ## Показать эту справку
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -14,11 +14,24 @@ help: ## Показать эту справку
 up: ## Запустить контейнеры
 	docker compose up -d
 
-down: ## Остановить контейнеры
+down: ## Остановить контейнеры (данные сохраняются)
 	docker compose down
 
 build: ## Пересобрать и запустить контейнеры
 	docker compose up -d --build backend mitmproxy
+
+browser: ## Запустить Chrome через прокси (ОСНОВНОЙ СПОСОБ)
+	./launch-chrome.sh
+
+logs: ## Логи контейнеров (follow)
+	docker compose logs -f
+
+db-shell: ## Подключиться к PostgreSQL
+	docker compose exec postgres psql -U app -d app
+
+cert: ## Показать информацию о CA-сертификате
+	@echo "--- CA-сертификат mitmproxy ---"
+	@docker compose exec mitmproxy openssl x509 -in /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem -noout -subject -dates -serial 2>/dev/null || echo "Контейнер не запущен. Сначала выполните: make up"
 
 test: ## Запустить тесты
 	cd backend && python -m pytest tests/ -v
@@ -32,6 +45,3 @@ format: ## Отформатировать код (ruff format)
 
 typecheck: ## Проверка типов (mypy)
 	mypy backend/app/
-
-logs: ## Логи контейнеров (follow)
-	docker compose logs -f

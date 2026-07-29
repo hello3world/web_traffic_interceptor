@@ -1,35 +1,54 @@
 """
-SQLite-хранилище инструмента: подключение, схема и сиды по умолчанию.
+PostgreSQL-хранилище инструмента: подключение, схема и сиды по умолчанию.
 
-Backend — единственный владелец БД (см. план), поэтому все обращения к SQLite
-проходят здесь. Включаем WAL для более дружелюбной конкурентности чтения.
+Backend — единственный владелец БД, поэтому все обращения к PostgreSQL
+проходят здесь.
 
-Архитектура подключения (Phase 1 — F-005):
-    Одно персистентное aiosqlite-соединение, управляемое через lifespan.
-    init_db() — создаёт и сохраняет подключение.
-    get_db()  — возвращает общее подключение (без закрытия).
-    close_db() — закрывает подключение при shutdown.
+Архитектура подключения:
+    Один asyncpg connection pool, управляемый через lifespan.
+    init_db()  — создаёт пул и схему.
+    get_db()   — возвращает пул (без закрытия).
+    close_db() — закрывает пул при shutdown.
 """
 
+import datetime
 import logging
 import os
 
-import aiosqlite
+import asyncpg
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.environ.get("DB_PATH", "/data/app.db")
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app"
+)
 MAX_LOGS = int(os.environ.get("MAX_LOGS", "50000"))
 
-# Персистентное подключение. Создаётся в init_db(), закрывается в close_db().
-_pool: aiosqlite.Connection | None = None
+# Персистентный пул подключений. Создаётся в init_db(), закрывается в close_db().
+_pool: asyncpg.Pool | None = None
 
-# Целей по умолчанию нет: пользователь создаёт свои цели в UI («+ Новая цель»)
-# или через POST /api/settings. Инструмент не привязан к каким-либо сокетам.
 
+# -------------------------------------------------------------------------
+# Вспомогательные функции
+# -------------------------------------------------------------------------
+def row_to_dict(record: asyncpg.Record) -> dict:
+    """Преобразовать asyncpg.Record в обычный dict.
+
+    datetime-значения приводятся к ISO-строке, чтобы dict был JSON-сериализуем.
+    """
+    result = dict(record)
+    for key, value in result.items():
+        if isinstance(value, (datetime.datetime, datetime.date)):
+            result[key] = value.isoformat()
+    return result
+
+
+# -------------------------------------------------------------------------
+# Схема PostgreSQL
+# -------------------------------------------------------------------------
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rules (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id          SERIAL PRIMARY KEY,
     socket      TEXT NOT NULL,
     rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body')),
     match_key   TEXT,
@@ -39,217 +58,232 @@ CREATE TABLE IF NOT EXISTS rules (
                 CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
     direction   TEXT NOT NULL DEFAULT 'both'
                 CHECK (direction IN ('request', 'response', 'both')),
-    enabled     INTEGER NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
     match_count INTEGER NOT NULL DEFAULT 0,
-    last_match_at TEXT
+    last_match_at TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS logs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts          TEXT NOT NULL DEFAULT (datetime('now')),
+    id          SERIAL PRIMARY KEY,
+    ts          TIMESTAMP NOT NULL DEFAULT NOW(),
     socket      TEXT NOT NULL,
     url         TEXT,
-    changed     INTEGER NOT NULL DEFAULT 0,
+    changed     BOOLEAN NOT NULL DEFAULT FALSE,
     before_json TEXT,
     after_json  TEXT,
     event       TEXT NOT NULL DEFAULT 'message',
     kind        TEXT NOT NULL DEFAULT 'ws'
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs (ts);
+CREATE INDEX IF NOT EXISTS idx_logs_socket_kind_ts ON logs(socket, kind, ts);
 
 CREATE TABLE IF NOT EXISTS settings (
     socket    TEXT PRIMARY KEY,
     url_match TEXT NOT NULL,
-    enabled   INTEGER NOT NULL DEFAULT 1,
+    enabled   BOOLEAN NOT NULL DEFAULT TRUE,
     kind      TEXT NOT NULL DEFAULT 'ws',
     method    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id          SERIAL PRIMARY KEY,
     name        TEXT NOT NULL,
     socket      TEXT,
     raw_json    TEXT NOT NULL,
     edited_json TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'websocket',
     direction   TEXT NOT NULL DEFAULT 'both',
-    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMP NOT NULL DEFAULT NOW()
 );
 """
 
 
-async def _new_connection() -> aiosqlite.Connection:
-    """Открыть новое подключение с включённым WAL и row_factory."""
-    conn = await aiosqlite.connect(DB_PATH)
-    conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA journal_mode=WAL;")
-    await conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+async def _new_pool() -> asyncpg.Pool:
+    """Создать новый пул подключений."""
+    return await asyncpg.create_pool(
+        DATABASE_URL,
+        min_size=1,
+        max_size=10,
+        command_timeout=60,
+    )
 
 
-async def get_db() -> aiosqlite.Connection:
-    """Вернуть персистентное подключение (F-005).
+async def get_db() -> asyncpg.Pool:
+    """Вернуть пул подключений.
 
-    Если подключение ещё не создано (например, в тестах), создать новое.
-    Вызывающий код НЕ должен закрывать это подключение.
+    Если пул ещё не создан (например, в тестах), создать новый.
+    Вызывающий код НЕ должен закрывать этот пул.
     """
     global _pool
     if _pool is None:
-        _pool = await _new_connection()
+        _pool = await _new_pool()
     return _pool
 
 
 async def close_db() -> None:
-    """Закрыть персистентное подключение. Вызывается при shutdown."""
+    """Закрыть пул подключений. Вызывается при shutdown."""
     global _pool
     if _pool is not None:
         await _pool.close()
         _pool = None
-        logger.info("Database connection closed")
+        logger.info("Database pool closed")
 
 
-async def _migrate(conn: aiosqlite.Connection) -> None:
-    """Лёгкие миграции для уже существующих баз (новые колонки/типы)."""
-    # logs.event — добавление колонки события
-    cur = await conn.execute("PRAGMA table_info(logs)")
-    cols = {row[1] for row in await cur.fetchall()}
+async def _migrate(conn: asyncpg.Connection) -> None:
+    """Лёгкие миграции: добавить недостающие колонки/индексы."""
+
+    # --- logs: event + kind ---
+    cols = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'logs'"
+    )}
     if "event" not in cols:
-        await conn.execute("ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'")
+        await conn.execute(
+            "ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'"
+        )
     if "kind" not in cols:
-        await conn.execute("ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'")
+        await conn.execute(
+            "ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
+        )
 
-    # settings: kind / method для HTTP-целей
-    cur = await conn.execute("PRAGMA table_info(settings)")
-    scols = {row[1] for row in await cur.fetchall()}
+    # --- settings: kind + method ---
+    scols = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'settings'"
+    )}
     if "kind" not in scols:
-        await conn.execute("ALTER TABLE settings ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'")
+        await conn.execute(
+            "ALTER TABLE settings ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
+        )
     if "method" not in scols:
         await conn.execute("ALTER TABLE settings ADD COLUMN method TEXT")
 
-    # messages: kind (websocket/http) + direction
-    cur = await conn.execute("PRAGMA table_info(messages)")
-    mcols = {row[1] for row in await cur.fetchall()}
+    # --- messages: kind + direction ---
+    mcols = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'messages'"
+    )}
     if "kind" not in mcols:
-        await conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'")
+        await conn.execute(
+            "ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'"
+        )
     if "direction" not in mcols:
-        await conn.execute("ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
-
-    # rules.rule_type — старый CHECK не знает 'set_path'. SQLite не умеет
-    # менять CHECK — пересоздаём таблицу с сохранением данных.
-    cur = await conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='rules'")
-    row = await cur.fetchone()
-    if row and row[0] and "set_path" not in row[0]:
-        await conn.executescript(
-            """
-            ALTER TABLE rules RENAME TO rules_old;
-            CREATE TABLE rules (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                socket      TEXT NOT NULL,
-                rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path')),
-                match_key   TEXT,
-                match_value TEXT,
-                new_value   TEXT NOT NULL,
-                value_type  TEXT NOT NULL DEFAULT 'string'
-                            CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
-                enabled     INTEGER NOT NULL DEFAULT 1,
-                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-            INSERT INTO rules (id, socket, rule_type, match_key, match_value,
-                               new_value, value_type, enabled, created_at)
-                SELECT id, socket, rule_type, match_key, match_value,
-                       new_value, value_type, enabled, created_at FROM rules_old;
-            DROP TABLE rules_old;
-            """
+        await conn.execute(
+            "ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
         )
 
-    # rules.direction — направление применения (для HTTP).
-    # Добавляем ПОСЛЕ возможного пересоздания таблицы выше.
-    cur = await conn.execute("PRAGMA table_info(rules)")
-    rcols = {row[1] for row in await cur.fetchall()}
+    # --- rules: rule_type CHECK (set_path) ---
+    # Получаем текущее определение CHECK-ограничения для rule_type.
+    rule_def_row = await conn.fetchrow(
+        "SELECT pg_catalog.pg_get_constraintdef(oid) AS def "
+        "FROM pg_constraint "
+        "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
+        "LIMIT 1"
+    )
+    rule_def = rule_def_row["def"] if rule_def_row else ""
+
+    if "set_path" not in rule_def:
+        # Пересоздать CHECK для rule_type с добавлением set_path
+        # Сначала удаляем старый CHECK
+        check_name_row = await conn.fetchrow(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
+            "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
+        )
+        if check_name_row:
+            await conn.execute(
+                f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"'
+            )
+        await conn.execute(
+            "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
+            "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
+        )
+
+    # --- rules: direction ---
+    rcols = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
+    )}
     if "direction" not in rcols:
-        await conn.execute("ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
-
-    # rules.rule_type — добавление 'set_body' (полная подмена тела). Старый CHECK
-    # его не знает; SQLite не умеет менять CHECK — пересоздаём таблицу, сохраняя
-    # данные и колонку direction (она уже гарантированно есть после блока выше).
-    cur = await conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='rules'")
-    row = await cur.fetchone()
-    if row and row[0] and "set_body" not in row[0]:
-        await conn.executescript(
-            """
-            ALTER TABLE rules RENAME TO rules_old;
-            CREATE TABLE rules (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                socket      TEXT NOT NULL,
-                rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body')),
-                match_key   TEXT,
-                match_value TEXT,
-                new_value   TEXT NOT NULL,
-                value_type  TEXT NOT NULL DEFAULT 'string'
-                            CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
-                direction   TEXT NOT NULL DEFAULT 'both'
-                            CHECK (direction IN ('request', 'response', 'both')),
-                enabled     INTEGER NOT NULL DEFAULT 1,
-                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-            INSERT INTO rules (id, socket, rule_type, match_key, match_value,
-                               new_value, value_type, direction, enabled, created_at)
-                SELECT id, socket, rule_type, match_key, match_value,
-                       new_value, value_type, direction, enabled, created_at FROM rules_old;
-            DROP TABLE rules_old;
-            """
+        await conn.execute(
+            "ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
         )
 
-    # rules: match_count / last_match_at for diagnostics (S4-1)
-    cur = await conn.execute("PRAGMA table_info(rules)")
-    rcols = {row[1] for row in await cur.fetchall()}
-    if "match_count" not in rcols:
-        await conn.execute("ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0")
-    if "last_match_at" not in rcols:
-        await conn.execute("ALTER TABLE rules ADD COLUMN last_match_at TEXT")
+    # --- rules: set_body (добавить в CHECK, если ещё нет) ---
+    rule_def_row2 = await conn.fetchrow(
+        "SELECT pg_catalog.pg_get_constraintdef(oid) AS def "
+        "FROM pg_constraint "
+        "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
+        "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
+    )
+    rule_def2 = rule_def_row2["def"] if rule_def_row2 else ""
+    if "set_body" not in rule_def2:
+        check_name_row = await conn.fetchrow(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
+            "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
+        )
+        if check_name_row:
+            await conn.execute(
+                f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"'
+            )
+            await conn.execute(
+                "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
+                "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
+            )
+
+    # --- rules: match_count + last_match_at ---
+    rcols2 = {r["column_name"] for r in await conn.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
+    )}
+    if "match_count" not in rcols2:
+        await conn.execute(
+            "ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "last_match_at" not in rcols2:
+        await conn.execute("ALTER TABLE rules ADD COLUMN last_match_at TIMESTAMP")
 
     # Составной индекс для фильтрованных запросов логов (socket + kind + ts).
-    # Существенно ускоряет SELECT с WHERE socket=? и/или kind=? (PERF-E).
     await conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_logs_socket_kind_ts ON logs(socket, kind, ts)"
     )
 
 
-async def _enforce_log_retention(conn: aiosqlite.Connection) -> None:
-    """Удалить старые логи, превышающие MAX_LOGS. Запускается при старте. (F-003)"""
+async def _enforce_log_retention(conn: asyncpg.Connection) -> None:
+    """Удалить старые логи, превышающие MAX_LOGS. Запускается при старте."""
     if MAX_LOGS <= 0:
         return
-    cur = await conn.execute("SELECT COUNT(*) FROM logs")
-    row = await cur.fetchone()
-    count = row[0] if row else 0
+    count = await conn.fetchval("SELECT COUNT(*) FROM logs")
     if count > MAX_LOGS:
         await conn.execute(
-            "DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT ?)",
-            (MAX_LOGS,),
+            "DELETE FROM logs WHERE id NOT IN "
+            "(SELECT id FROM logs ORDER BY id DESC LIMIT $1)",
+            MAX_LOGS,
         )
-        await conn.commit()
         removed = count - MAX_LOGS
         logger.info(
-            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
+            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS
+        )
 
 
 async def init_db() -> None:
-    """Создать схему, применить миграции, очистить старые логи и сохранить подключение. (F-003, F-005)"""
+    """Создать пул, применить схему и миграции, очистить старые логи."""
     global _pool
-    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-    # Закрываем предыдущее подключение, если есть (для тестов).
+    # Закрываем предыдущий пул, если есть (для тестов).
     if _pool is not None:
         await _pool.close()
-    conn = await _new_connection()
+    pool = await _new_pool()
     try:
-        await conn.executescript(SCHEMA)
-        await _migrate(conn)
-        await _enforce_log_retention(conn)
-        await conn.commit()
+        async with pool.acquire() as conn:
+            # Схема
+            for stmt in SCHEMA.strip().split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    await conn.execute(stmt)
+            # Миграции
+            await _migrate(conn)
+            # Retention
+            await _enforce_log_retention(conn)
     except Exception:
-        await conn.close()
+        await pool.close()
         raise
-    _pool = conn
-    logger.info("Database initialized: %s", DB_PATH)
+    _pool = pool
+    logger.info("Database initialized (PostgreSQL): %s", DATABASE_URL.split("@")[-1])

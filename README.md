@@ -6,7 +6,7 @@
 
 Инструмент для перехвата веб-трафика — **WebSocket-кадров** и **обычных HTTP-запросов/ответов**
 (backend → frontend и обратно) — и подмены в них JSON-данных «на лету». Правила подмены
-и просмотр логов — через веб-интерфейс, настройки хранятся в SQLite, всё поднимается
+и просмотр логов — через веб-интерфейс, настройки хранятся в PostgreSQL, всё поднимается
 одной командой через Docker Compose.
 
 **Зачем:** тестировать веб-интерфейс, зависящий от данных с бэкенда, без доступа к
@@ -25,7 +25,7 @@
 и WebSocket-трафика «на лету». Браузер (или любое приложение) ходит в сеть через mitmproxy,
 а тот выступает «человеком посередине»: чтобы читать зашифрованный HTTPS/WSS-трафик, он
 на лету подписывает сертификаты сайтов своим собственным корневым CA (поэтому этот CA нужно
-установить и доверить — см. [Шаг 3](#шаг-3-установите-и-доверьте-ca-сертификат-mitmproxy)).
+доверить — но при запуске через `./launch-chrome.sh` это делается автоматически).
 
 Главная его особенность для нас — **расширяемость через аддоны на Python**: mitmproxy
 вызывает у аддона хуки на события трафика (`request` / `response` для HTTP,
@@ -66,7 +66,7 @@
    браузер (наш UI) ◀───▶│  backend (FastAPI)         │
    ws://…/ws/logs         │  - REST API правил/логов  │
                          │  - WebSocket live-стрим    │
-                         │  - SQLite (владелец БД)     │
+                         │  - PostgreSQL (владелец БД)  │
                          └──────────▲─────────────────┘
                                     │ HTTP (правила / логи)
                          ┌──────────┴─────────────────┐
@@ -82,7 +82,7 @@
   WSS/HTTPS, узнаёт нужные «цели» (WebSocket-соединения или HTTP-эндпоинты) по
   подстроке URL, подменяет JSON по вашим правилам и отправляет запись перехвата
   в backend.
-- **backend** — единственный владелец SQLite, отдаёт наш UI и REST API, транслирует
+- **backend** — единственный владелец PostgreSQL, отдаёт наш UI и REST API, транслирует
   логи в браузер в реальном времени.
 
 **Что именно правится:**
@@ -112,28 +112,31 @@
 ## Установка и запуск
 
 ```bash
-git clone <репозиторий> && cd websocket_innersepter
-docker compose up -d --build --set block_global=false
+# 1. Поднять контейнеры
+docker compose up -d --build
+# или: make up
+
+# 2. Запустить браузер через прокси (ОСНОВНОЙ СПОСОБ)
+./launch-chrome.sh https://example.com
+# или: make browser
+
+# 3. Открыть веб-интерфейс инструмента
+open http://localhost:8888
 ```
 
-Разбор команды `docker compose up`:
+**Это всё. Сертификат устанавливать НЕ нужно.**
 
-- **`-d`** (`--detach`) — запустить контейнеры в фоне и вернуть управление терминалу.
-  Без него логи сервисов заняли бы окно терминала, а по Ctrl+C контейнеры остановились бы.
-- **`--build`** — пересобрать образы перед запуском. Нужен при первом запуске и после
-  любых изменений в коде или `Dockerfile` (без него Compose возьмёт уже собранный образ).
-- **`up`** — создаёт (при необходимости) и запускает все сервисы из `docker-compose.yml`
-  (у нас — `backend` и `mitmproxy`).
+Скрипт `launch-chrome.sh` запускает Chrome с флагом `--ignore-certificate-errors-spki-list`,
+который говорит браузеру доверять **только** нашему CA-сертификату — автоматически.
+Это работает как Charles Proxy: один раз настроил и забыл навсегда.
 
-> В повседневном запуске, когда образы уже собраны и код не менялся, достаточно
-> `docker compose up -d` (без `--build`).
-
-Проверьте, что оба контейнера живы:
+Проверьте, что контейнеры живы:
 
 ```bash
 docker compose ps
-# wsi-backend     Up
-# wsi-mitmproxy   Up
+# wsi-postgres    Up (healthy)
+# wsi-backend     Up (healthy)
+# wsi-mitmproxy   Up (healthy)
 ```
 
 - **Наш веб-интерфейс:** <http://localhost:8888>
@@ -173,36 +176,37 @@ docker compose logs -f mitmproxy   # полезно держать открыт�
 Смысл: заставить браузер ходить не напрямую, а через mitmproxy `127.0.0.1:8887` —
 тогда перехватчик увидит и сможет менять весь трафик — и WebSocket, и HTTP.
 
-**Рекомендуемый способ — скрипт `launch-chrome.sh` (БЕЗ установки сертификата):**
-
 ```bash
 ./launch-chrome.sh                       # пустое окно через прокси
 ./launch-chrome.sh https://example.com   # сразу открыть сайт
+# или через Make:
+make browser
 ```
 
-Скрипт сам берёт CA прямо из контейнера, вычисляет отпечаток его публичного
-ключа и передаёт Chrome флаг `--ignore-certificate-errors-spki-list`. Chrome
-принимает сертификаты **только** нашего mitmproxy-CA — сертификат **не нужно**
-ставить в «Связку ключей», делать это заново после перезагрузки или каждого
-запуска. Профиль лежит в `~/.wsi-chrome` (постоянный), а не в `/tmp`.
+**Как это работает:**
 
-> Если так запускаете браузер — **Шаг 3 можно пропустить**: доверие к CA уже
-> задано флагом. Шаг 3 нужен только для ручного запуска (ниже) или для Firefox.
+1. Скрипт берёт CA-сертификат прямо из контейнера
+2. Вычисляет отпечаток его публичного ключа (SPKI SHA-256)
+3. Передаёт Chrome флаг `--ignore-certificate-errors-spki-list=<отпечаток>`
+4. Chrome принимает сертификаты **только** нашего mitmproxy-CA
+5. Профиль Chrome лежит в `~/.wsi-chrome` (постоянный, переживает перезагрузку)
 
-**Альтернатива — ручной запуск отдельного профиля Chrome** (тогда нужен Шаг 3):
+**Результат:** сертификат **не нужно** ставить в «Связку ключей», делать это
+заново после перезагрузки или каждого запуска. Один раз запустил — работает
+всегда (как Charles Proxy).
+
+> ⚠️ **Важно:** ВСЕГДА запускайте браузер через `./launch-chrome.sh` или `make browser`.
+> Если запустить обычный Chrome — он не пойдёт через прокси и не будет доверять
+> нашему CA. Это главная причина проблем «сегодня работает, завтра — нет».
+
+**Альтернатива — ручной запуск** (нужна установка сертификата, см. ниже):
 
 ```bash
 # macOS
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
   --proxy-server="http://127.0.0.1:8887" \
-  --user-data-dir="/tmp/wsi-chrome"
+  --user-data-dir="~/.wsi-chrome"
 ```
-```bash
-# Linux
-google-chrome --proxy-server="http://127.0.0.1:8887" --user-data-dir=/tmp/wsi-chrome
-```
-
-Откроется чистое окно Chrome — весь его трафик идёт через прокси.
 
 > ⚠️ **Не выставляйте прокси `8887` в системных настройках macOS на весь компьютер** —
 > это ломает сетевые операции других программ (в т.ч. сборку Docker). Отдельное
@@ -210,13 +214,14 @@ google-chrome --proxy-server="http://127.0.0.1:8887" --user-data-dir=/tmp/wsi-ch
 
 ### Шаг 3. (Только для ручного запуска) Установите и ДОВЕРЬТЕ CA-сертификат
 
-> ⚡ Если вы запускаете браузер через **`./launch-chrome.sh` (Шаг 2)** — этот шаг
-> **не нужен**: доверие к CA задаётся флагом Chrome, сертификат в систему не ставится.
-> Шаг 3 актуален только при ручном запуске Chrome или для Firefox.
+> ⚡ Если вы запускаете браузер через **`./launch-chrome.sh`** или **`make browser`** —
+> этот шаг **не нужен**. Пропустите его.
+>
+> Шаг 3 нужен **только** если вы запускаете Chrome вручную без флага
+> `--ignore-certificate-errors-spki-list`, или используете Firefox/Safari.
 
 Без доверенного сертификата браузер режет все HTTPS/WSS через прокси с ошибкой
-`ERR_CERT_AUTHORITY_INVALID` (`net_error -202`). Это **самый частый источник
-проблем** — делайте внимательно.
+`ERR_CERT_AUTHORITY_INVALID` (`net_error -202`).
 
 **3.1. Извлеките актуальный сертификат из контейнера:**
 
@@ -489,7 +494,7 @@ curl -X POST "http://localhost:8888/api/settings" -H 'Content-Type: application/
 - **⚙ Правила** — перегенерировать правила из сохранённого сообщения;
 - **✕** — удалить сообщение.
 
-Сообщения хранятся в SQLite (таблица `messages`), правила — в таблице `rules`.
+Сообщения хранятся в PostgreSQL (таблица `messages`), правила — в таблице `rules`.
 
 ---
 
@@ -497,8 +502,8 @@ curl -X POST "http://localhost:8888/api/settings" -H 'Content-Type: application/
 
 | Симптом | Причина и решение |
 |---|---|
-| В браузере ошибки, API не грузится; в логах mitmproxy `Client TLS handshake failed … does not trust the proxy's certificate`; в консоли Chrome `net_error -202` / `ERR_CERT_AUTHORITY_INVALID` | CA-сертификат **не доверен**. Пройдите [Шаг 3](#шаг-3-установите-и-доверьте-ca-сертификат-mitmproxy) полностью, включая доверие (`add-trusted-cert -r trustRoot`) и **перезапуск браузера**. |
-| Сертификат установили, но ошибка `-202` осталась | **Устаревший сертификат.** CA пересоздался (например, удаляли volume `mitm-certs`), а в системе остался старый. Сравните отпечатки (Шаг 3.4). Если не совпадают — удалите старый и поставьте свежий: см. [Управление CA-сертификатом](#управление-ca-сертификатом). |
+| В браузере ошибки, API не грузится; в логах mitmproxy `Client TLS handshake failed … does not trust the proxy's certificate`; в консоли Chrome `net_error -202` / `ERR_CERT_AUTHORITY_INVALID` | CA-сертификат **не доверен**. Если вы запускали через `./launch-chrome.sh` — закройте браузер и запустите снова. Если вручную — пройдите [Шаг 3](#шаг-3-только-для-ручного-запуска-установите-и-доверьте-ca-сертификат) полностью, включая доверие (`add-trusted-cert -r trustRoot`) и **перезапуск браузера**. |
+| Сертификат установили, но ошибка `-202` осталась | **Устаревший сертификат.** CA пересоздался (например, `docker compose down -v`), а в системе остался старый. Сравните отпечатки ([Проверка](#проверка-что-сертификат-доверен-macos)). Если не совпадают — удалите старый и поставьте свежий. |
 | `handshake failed` только для `googleapis.com`, `gvt1.com`, `gstatic.com` | **Норма, игнорируйте.** У доменов Google встроенный certificate pinning — mitmproxy их принципиально не расшифрует. На тестируемый сайт это не влияет. |
 | В логах пусто | Трафик не идёт через прокси. Проверьте, что браузер запущен с `--proxy-server` (Шаг 2), и что открыт именно тестируемый сайт. |
 | `ERR_PROXY_CONNECTION_FAILED` | Контейнер `mitmproxy` не запущен или порт занят. `docker compose ps`; при конфликте порта — `PROXY_PORT=9090 docker compose up -d`. |
@@ -513,42 +518,72 @@ curl -X POST "http://localhost:8888/api/settings" -H 'Content-Type: application/
 
 ## Управление CA-сертификатом
 
+### Рекомендуемый способ (без установки сертификата)
+
+**При запуске через `./launch-chrome.sh` или `make browser` сертификат устанавливать не нужно.**
+
+Скрипт автоматически вычисляет отпечаток CA и передаёт его Chrome через флаг.
+Это самый надёжный способ — работает как Charles Proxy: один раз настроил, работает
+всегда.
+
+### Когда сертификат НУЖНО установить вручную
+
+Только если вы:
+- Запускаете Chrome вручную без флага `--ignore-certificate-errors-spki-list`
+- Используете Firefox, Safari или другой браузер
+- Направляете через прокси мобильное приложение
+
+### Извлечение сертификата
+
 Актуальный сертификат всегда можно достать из контейнера:
 
 ```bash
 docker cp wsi-mitmproxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ./mitmproxy-ca-cert.pem
+# или через make:
+make cert
 ```
 
-**Проверить, что установлено и доверено (macOS):**
+### Установка и доверие (macOS)
 
 ```bash
-openssl x509 -in mitmproxy-ca-cert.pem -noout -fingerprint -sha256
-security find-certificate -c mitmproxy -Z /Library/Keychains/System.keychain | grep SHA-256
-# отпечатки должны совпасть
-```
-
-**Удалить старый (устаревший) сертификат перед переустановкой (macOS):**
-
-```bash
-# из пользовательской связки (без sudo)
+# Удалить старый (устаревший) сертификат перед переустановкой:
 security delete-certificate -c mitmproxy ~/Library/Keychains/login.keychain-db 2>/dev/null
-# из системной связки (с sudo)
-sudo security delete-certificate -c mitmproxy /Library/Keychains/System.keychain
-```
+sudo security delete-certificate -c mitmproxy /Library/Keychains/System.keychain 2>/dev/null
 
-**Установить и доверить актуальный (macOS):**
-
-```bash
+# Установить и доверить актуальный:
 sudo security add-trusted-cert -d -r trustRoot \
   -k /Library/Keychains/System.keychain \
   "$(pwd)/mitmproxy-ca-cert.pem"
 ```
 
+### Проверка, что сертификат доверен (macOS)
+
+```bash
+# Отпечаток сертификата, которым подписывает mitmproxy:
+openssl x509 -in mitmproxy-ca-cert.pem -noout -fingerprint -sha256
+
+# Отпечаток того, что установлено в системе:
+security find-certificate -c mitmproxy -Z /Library/Keychains/System.keychain | grep SHA-256
+# Отпечатки должны совпасть
+```
+
 После любых изменений сертификата **перезапустите браузер**.
 
-> CA хранится в Docker-томе `mitm-certs` и переживает перезапуски/пересборки.
-> Он меняется только если удалить том (`docker compose down -v` или ручное удаление
-> тома) — тогда сертификат нужно переустановить.
+### Почему сертификат может «протухнуть»
+
+CA хранится в Docker-томе `mitm-certs` и **переживает** обычные перезапуски:
+
+| Команда | Что происходит с сертификатом |
+|---------|-------------------------------|
+| `docker compose down` | ✅ Сертификат сохраняется |
+| `docker compose up -d` | ✅ Сертификат тот же |
+| `docker compose up -d --build` | ✅ Сертификат тот же |
+| `make down` / `make up` | ✅ Сертификат сохраняется |
+| `docker compose down -v` | ❌ **Сертификат удаляется!** Том удалён, при следующем запуске создастся новый CA |
+| `docker volume rm websocket_innersepter_mitm-certs` | ❌ **Сертификат удаляется!** |
+
+> ⚠️ **Главное правило:** никогда не используйте `docker compose down -v` если хотите сохранить сертификат.
+> Обычный `docker compose down` или `make down` — безопасны.
 
 ---
 
@@ -603,10 +638,11 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 |-----------|------------------|---------------------------|-----------------------------------------------|
 | compose   | `UI_PORT`        | `8888`                    | хост-порт веб-интерфейса (→ 8000)              |
 | compose   | `PROXY_PORT`     | `8887`                    | хост-порт прокси (→ 8080)                     |
+| compose   | `PG_PORT`        | `5432`                    | хост-порт PostgreSQL (→ 5432)                 |
+| backend   | `DATABASE_URL`   | `postgresql://app:app_secret@postgres:5432/app` | подключение к PostgreSQL      |
 | backend   | `API_TOKEN`      | *(пусто)*                 | Bearer-токен для аутентификации UI → API. Пусто = без auth |
 | backend   | `INTERNAL_TOKEN` | *(пусто)*                 | токен для внутреннего API (аддон → backend). Должен совпадать в обоих контейнерах |
 | backend   | `CORS_ORIGINS`   | `http://localhost:8888`  | разрешённые CORS origins (через запятую)       |
-| backend   | `DB_PATH`        | `/data/app.db`            | путь к файлу SQLite                            |
 | backend   | `MAX_LOGS`       | `50000`                   | максимальное количество строк в таблице логов. 0 = отключить retention |
 | mitmproxy | `BACKEND_URL`    | `http://backend:8000`     | адрес backend для правил и логов               |
 | mitmproxy | `RULES_TTL`      | `2.0`                     | TTL кэша правил в аддоне (сек)                 |
@@ -646,13 +682,16 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 ```bash
 make help          # показать все команды
 make up            # запустить контейнеры
-make down          # остановить
+make down          # остановить (данные сохраняются)
 make build         # пересобрать и запустить
+make browser       # запустить Chrome через прокси (ОСНОВНОЙ СПОСОБ)
+make logs          # логи контейнеров (follow)
+make db-shell      # подключиться к PostgreSQL
+make cert          # показать информацию о CA-сертификате
 make test          # запустить тесты (pytest)
 make lint          # проверить код (ruff check + mypy)
 make format        # отформатировать код (ruff format)
 make typecheck     # проверка типов (mypy)
-make logs          # логи контейнеров (follow)
 ```
 
 ### Инструменты качества кода
@@ -677,7 +716,7 @@ make test          # или: cd backend && python -m pytest tests/ -v
 ## Структура проекта
 
 ```
-docker-compose.yml              # два сервиса + тома (db-data, mitm-certs)
+docker-compose.yml              # три сервиса + тома (pg-data, mitm-certs)
 .env.example                    # шаблон переменных окружения
 Makefile                        # команды для разработки
 pyproject.toml                  # конфигурация ruff + mypy
@@ -695,7 +734,7 @@ backend/
       internal.py               # /api/internal/*
     ws.py                       # ConnectionManager (WebSocket-стрим)
     services.py                 # группировка правил, приведение значений
-    database.py                 # SQLite: схема, пул, миграции, retention
+    database.py                 # PostgreSQL: схема, пул, миграции, retention
     crud.py                     # SQL-запросы
     models.py                   # Pydantic-схемы
   tests/

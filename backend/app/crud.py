@@ -2,8 +2,9 @@
 
 import json
 
-import aiosqlite
+import asyncpg
 
+from .database import row_to_dict
 from .models import (
     LogIn,
     MessageCreate,
@@ -18,148 +19,149 @@ from .models import (
 # --------------------------------------------------------------------------
 # RULES
 # --------------------------------------------------------------------------
-async def list_rules(db: aiosqlite.Connection) -> list[dict]:
-    cur = await db.execute("SELECT * FROM rules ORDER BY socket, id")
-    rows = await cur.fetchall()
-    return [dict(r) for r in rows]
+async def list_rules(pool: asyncpg.Pool) -> list[dict]:
+    rows = await pool.fetch("SELECT * FROM rules ORDER BY socket, id")
+    return [row_to_dict(r) for r in rows]
 
 
-async def get_rule(db: aiosqlite.Connection, rule_id: int) -> dict | None:
-    cur = await db.execute("SELECT * FROM rules WHERE id = ?", (rule_id,))
-    row = await cur.fetchone()
-    return dict(row) if row else None
+async def get_rule(pool: asyncpg.Pool, rule_id: int) -> dict | None:
+    row = await pool.fetchrow("SELECT * FROM rules WHERE id = $1", rule_id)
+    return row_to_dict(row) if row else None
 
 
-async def create_rule(db: aiosqlite.Connection, rule: RuleCreate) -> dict:
-    cur = await db.execute(
+async def create_rule(pool: asyncpg.Pool, rule: RuleCreate) -> dict:
+    new_id = await pool.fetchval(
         """INSERT INTO rules (socket, rule_type, match_key, match_value,
                               new_value, value_type, direction, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            rule.socket,
-            rule.rule_type,
-            rule.match_key,
-            rule.match_value,
-            rule.new_value,
-            rule.value_type,
-            rule.direction,
-            int(rule.enabled),
-        ),
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id""",
+        rule.socket,
+        rule.rule_type,
+        rule.match_key,
+        rule.match_value,
+        rule.new_value,
+        rule.value_type,
+        rule.direction,
+        rule.enabled,
     )
-    await db.commit()
-    assert cur.lastrowid is not None
-    result = await get_rule(db, cur.lastrowid)
+    result = await get_rule(pool, new_id)
     assert result is not None
     return result
 
 
-async def update_rule(db: aiosqlite.Connection, rule_id: int, patch: RuleUpdate) -> dict | None:
+async def update_rule(pool: asyncpg.Pool, rule_id: int, patch: RuleUpdate) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if not fields:
-        return await get_rule(db, rule_id)
-    if "enabled" in fields:
-        fields["enabled"] = int(fields["enabled"])
-    # S-009: f-string безопасен — имена колонок берутся из Pydantic-модели, а не из пользовательского ввода.
-    assignments = ", ".join(f"{k} = ?" for k in fields)
-    values = list(fields.values()) + [rule_id]
-    await db.execute(f"UPDATE rules SET {assignments} WHERE id = ?", values)
-    await db.commit()
-    return await get_rule(db, rule_id)
+        return await get_rule(pool, rule_id)
+    # Строим UPDATE с нумерованными плейсхолдерами ($1, $2, ...).
+    parts = []
+    values = []
+    for i, (k, v) in enumerate(fields.items(), start=1):
+        parts.append(f"{k} = ${i}")
+        values.append(v)
+    idx = len(values) + 1
+    values.append(rule_id)
+    assignments = ", ".join(parts)
+    await pool.execute(f"UPDATE rules SET {assignments} WHERE id = ${idx}", *values)
+    return await get_rule(pool, rule_id)
 
 
-async def delete_rule(db: aiosqlite.Connection, rule_id: int) -> bool:
-    cur = await db.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
-    await db.commit()
-    return cur.rowcount > 0
+async def delete_rule(pool: asyncpg.Pool, rule_id: int) -> bool:
+    result = await pool.execute("DELETE FROM rules WHERE id = $1", rule_id)
+    # asyncpg возвращает "DELETE N"
+    return result and result.endswith(" 0") is False and int(result.split()[-1]) > 0
 
 
 # --------------------------------------------------------------------------
 # SETTINGS
 # --------------------------------------------------------------------------
-async def list_settings(db: aiosqlite.Connection) -> list[dict]:
-    cur = await db.execute("SELECT * FROM settings ORDER BY socket")
-    rows = await cur.fetchall()
-    return [dict(r) for r in rows]
+async def list_settings(pool: asyncpg.Pool) -> list[dict]:
+    rows = await pool.fetch("SELECT * FROM settings ORDER BY socket")
+    return [row_to_dict(r) for r in rows]
 
 
-async def create_setting(db: aiosqlite.Connection, s: SettingCreate) -> dict:
-    await db.execute(
+async def create_setting(pool: asyncpg.Pool, s: SettingCreate) -> dict:
+    await pool.execute(
         """INSERT INTO settings (socket, url_match, enabled, kind, method)
-           VALUES (?, ?, ?, ?, ?)""",
-        (s.socket, s.url_match, int(s.enabled), s.kind, s.method),
+           VALUES ($1, $2, $3, $4, $5)""",
+        s.socket,
+        s.url_match,
+        s.enabled,
+        s.kind,
+        s.method,
     )
-    await db.commit()
-    cur = await db.execute("SELECT * FROM settings WHERE socket = ?", (s.socket,))
-    row = await cur.fetchone()
+    row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", s.socket)
     assert row is not None
-    return dict(row)
+    return row_to_dict(row)
 
 
-async def delete_setting(db: aiosqlite.Connection, socket: str) -> bool:
+async def delete_setting(pool: asyncpg.Pool, socket: str) -> bool:
     # Удаляем цель вместе с её правилами.
-    await db.execute("DELETE FROM rules WHERE socket = ?", (socket,))
-    cur = await db.execute("DELETE FROM settings WHERE socket = ?", (socket,))
-    await db.commit()
-    return cur.rowcount > 0
+    await pool.execute("DELETE FROM rules WHERE socket = $1", socket)
+    result = await pool.execute("DELETE FROM settings WHERE socket = $1", socket)
+    return result and int(result.split()[-1]) > 0
 
 
 async def update_setting(
-    db: aiosqlite.Connection, socket: str, patch: SettingUpdate
+    pool: asyncpg.Pool, socket: str, patch: SettingUpdate
 ) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
-        if "enabled" in fields:
-            fields["enabled"] = int(fields["enabled"])
-        # S-009: f-string безопасен — имена колонок берутся из Pydantic-модели, а не из пользовательского ввода.
-        assignments = ", ".join(f"{k} = ?" for k in fields)
-        values = list(fields.values()) + [socket]
-        await db.execute(f"UPDATE settings SET {assignments} WHERE socket = ?", values)
-        await db.commit()
-    cur = await db.execute("SELECT * FROM settings WHERE socket = ?", (socket,))
-    row = await cur.fetchone()
-    return dict(row) if row else None
+        parts = []
+        values = []
+        for i, (k, v) in enumerate(fields.items(), start=1):
+            parts.append(f"{k} = ${i}")
+            values.append(v)
+        idx = len(values) + 1
+        values.append(socket)
+        assignments = ", ".join(parts)
+        await pool.execute(
+            f"UPDATE settings SET {assignments} WHERE socket = ${idx}", *values
+        )
+    row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", socket)
+    return row_to_dict(row) if row else None
 
 
 # --------------------------------------------------------------------------
 # LOGS
 # --------------------------------------------------------------------------
-async def insert_log(db: aiosqlite.Connection, log: LogIn) -> dict:
-    cur = await db.execute(
+async def insert_log(pool: asyncpg.Pool, log: LogIn) -> dict:
+    new_id = await pool.fetchval(
         """INSERT INTO logs (socket, url, changed, before_json, after_json, event, kind)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (
-            log.socket,
-            log.url,
-            int(log.changed),
-            log.before_json,
-            log.after_json,
-            log.event,
-            log.kind,
-        ),
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id""",
+        log.socket,
+        log.url,
+        log.changed,
+        log.before_json,
+        log.after_json,
+        log.event,
+        log.kind,
     )
     # Диагностика (S4-1): инкрементим match_count для правил, которые сработали.
     if log.changed_paths:
-        changed = set(log.changed_paths)
-        ph = ",".join("?" * len(changed))
-        await db.execute(
+        changed = list(set(log.changed_paths))
+        n = len(changed)
+        # Плейсхолдеры: $1 = socket, $2..$n+1 = changed_paths (для match_key),
+        # $n+2..$2n+1 = те же changed_paths (для set_body check).
+        ph1 = ", ".join(f"${i+1}" for i in range(n))
+        await pool.execute(
             f"""UPDATE rules SET match_count = match_count + 1,
-                 last_match_at = datetime('now')
-             WHERE socket = ? AND enabled = 1 AND (
-                 (rule_type = 'set_path' AND match_key IN ({ph}))
-                 OR (rule_type = 'set_body' AND '__body__' IN ({ph}))
+                     last_match_at = NOW()
+             WHERE socket = $1 AND enabled = TRUE AND (
+                 (rule_type = 'set_path' AND match_key IN ({ph1}))
+                 OR (rule_type = 'set_body' AND '__body__' IN ({ph1}))
              )""",
-            [log.socket] + list(changed) + list(changed),
+            log.socket,
+            *changed,
         )
-    await db.commit()
-    assert cur.lastrowid is not None
-    row_cur = await db.execute("SELECT * FROM logs WHERE id = ?", (cur.lastrowid,))
-    row = await row_cur.fetchone()
+    row = await pool.fetchrow("SELECT * FROM logs WHERE id = $1", new_id)
     assert row is not None
-    return dict(row)
+    return row_to_dict(row)
 
 
 async def list_logs(
-    db: aiosqlite.Connection,
+    pool: asyncpg.Pool,
     limit: int = 100,
     socket: str | None = None,
     changed_only: bool = False,
@@ -168,77 +170,88 @@ async def list_logs(
     query = "SELECT * FROM logs"
     conditions = []
     params: list = []
+    idx = 1
     if socket:
-        conditions.append("socket = ?")
+        conditions.append(f"socket = ${idx}")
         params.append(socket)
+        idx += 1
     if kind:
-        conditions.append("kind = ?")
+        conditions.append(f"kind = ${idx}")
         params.append(kind)
+        idx += 1
     if changed_only:
-        conditions.append("changed = 1")
+        conditions.append("changed = TRUE")
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
-    query += " ORDER BY id DESC LIMIT ?"
+    query += f" ORDER BY id DESC LIMIT ${idx}"
     params.append(limit)
-    cur = await db.execute(query, params)
-    rows = await cur.fetchall()
+    rows = await pool.fetch(query, *params)
     # Отдаём в хронологическом порядке (старые -> новые).
-    return [dict(r) for r in reversed(list(rows))]
+    return [row_to_dict(r) for r in reversed(list(rows))]
 
 
-async def clear_logs(db: aiosqlite.Connection) -> int:
-    cur = await db.execute("DELETE FROM logs")
-    await db.commit()
-    return cur.rowcount
+async def clear_logs(pool: asyncpg.Pool) -> int:
+    result = await pool.execute("DELETE FROM logs")
+    return int(result.split()[-1])
 
 
 # --------------------------------------------------------------------------
 # MESSAGES (сохранённые сокет-сообщения)
 # --------------------------------------------------------------------------
-async def list_messages(db: aiosqlite.Connection) -> list[dict]:
-    cur = await db.execute("SELECT * FROM messages ORDER BY id DESC")
-    rows = await cur.fetchall()
-    return [dict(r) for r in rows]
+async def list_messages(pool: asyncpg.Pool) -> list[dict]:
+    rows = await pool.fetch("SELECT * FROM messages ORDER BY id DESC")
+    return [row_to_dict(r) for r in rows]
 
 
-async def get_message(db: aiosqlite.Connection, message_id: int) -> dict | None:
-    cur = await db.execute("SELECT * FROM messages WHERE id = ?", (message_id,))
-    row = await cur.fetchone()
-    return dict(row) if row else None
+async def get_message(pool: asyncpg.Pool, message_id: int) -> dict | None:
+    row = await pool.fetchrow("SELECT * FROM messages WHERE id = $1", message_id)
+    return row_to_dict(row) if row else None
 
 
-async def create_message(db: aiosqlite.Connection, msg: MessageCreate) -> dict:
-    cur = await db.execute(
+async def create_message(pool: asyncpg.Pool, msg: MessageCreate) -> dict:
+    new_id = await pool.fetchval(
         """INSERT INTO messages (name, socket, raw_json, edited_json, kind, direction)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (msg.name, msg.socket, msg.raw_json, msg.edited_json, msg.kind, msg.direction),
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id""",
+        msg.name,
+        msg.socket,
+        msg.raw_json,
+        msg.edited_json,
+        msg.kind,
+        msg.direction,
     )
-    await db.commit()
-    assert cur.lastrowid is not None
-    result = await get_message(db, cur.lastrowid)
+    result = await get_message(pool, new_id)
     assert result is not None
     return result
 
 
 async def update_message(
-    db: aiosqlite.Connection, message_id: int, patch: MessageUpdate
+    pool: asyncpg.Pool, message_id: int, patch: MessageUpdate
 ) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
-        fields["updated_at"] = None  # перепишем ниже через datetime('now')
-        assignments = ", ".join(
-            "updated_at = datetime('now')" if k == "updated_at" else f"{k} = ?" for k in fields
+        parts = []
+        values = []
+        idx = 1
+        for k, v in fields.items():
+            if k == "updated_at":
+                # updated_at устанавливается серверным NOW()
+                parts.append("updated_at = NOW()")
+            else:
+                parts.append(f"{k} = ${idx}")
+                values.append(v)
+                idx += 1
+        values.append(message_id)
+        assignments = ", ".join(parts)
+        await pool.execute(
+            f"UPDATE messages SET {assignments} WHERE id = ${idx}", *values
         )
-        values = [v for k, v in fields.items() if k != "updated_at"] + [message_id]
-        await db.execute(f"UPDATE messages SET {assignments} WHERE id = ?", values)
-        await db.commit()
-    return await get_message(db, message_id)
+    return await get_message(pool, message_id)
 
 
-async def delete_message(db: aiosqlite.Connection, message_id: int) -> bool:
-    cur = await db.execute("DELETE FROM messages WHERE id = ?", (message_id,))
-    await db.commit()
-    return cur.rowcount > 0
+async def delete_message(pool: asyncpg.Pool, message_id: int) -> bool:
+    result = await pool.execute("DELETE FROM messages WHERE id = $1", message_id)
+    return result and int(result.split()[-1]) > 0
 
 
 # --------------------------------------------------------------------------
@@ -282,7 +295,7 @@ def _to_new_value(v) -> str:
 
 
 async def generate_path_rules(
-    db: aiosqlite.Connection, msg: dict, all_fields: bool = False
+    pool: asyncpg.Pool, msg: dict, all_fields: bool = False
 ) -> list[dict]:
     """
     Создать/обновить правила set_path по шаблону.
@@ -305,20 +318,25 @@ async def generate_path_rules(
         value_type = _infer_type(new_val)
         new_value = _to_new_value(new_val)
         # upsert: убираем прежнее set_path-правило с тем же сокетом, путём и направлением
-        await db.execute(
-            "DELETE FROM rules WHERE socket = ? AND rule_type = 'set_path' "
-            "AND match_key = ? AND direction = ?",
-            (socket, path, direction),
+        await pool.execute(
+            "DELETE FROM rules WHERE socket = $1 AND rule_type = 'set_path' "
+            "AND match_key = $2 AND direction = $3",
+            socket,
+            path,
+            direction,
         )
-        cur = await db.execute(
+        new_id = await pool.fetchval(
             """INSERT INTO rules (socket, rule_type, match_key, match_value,
                                   new_value, value_type, direction, enabled)
-               VALUES (?, 'set_path', ?, NULL, ?, ?, ?, 1)""",
-            (socket, path, new_value, value_type, direction),
+               VALUES ($1, 'set_path', $2, NULL, $3, $4, $5, TRUE)
+               RETURNING id""",
+            socket,
+            path,
+            new_value,
+            value_type,
+            direction,
         )
-        assert cur.lastrowid is not None
-        r = await get_rule(db, cur.lastrowid)
+        r = await get_rule(pool, new_id)
         if r:
             created.append(r)
-    await db.commit()
     return created

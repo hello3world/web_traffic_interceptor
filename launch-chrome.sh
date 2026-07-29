@@ -81,14 +81,20 @@ mkdir -p "$PROFILE_DIR"
 echo "Прокси:   http://${PROXY_HOST}:${PROXY_PORT}"
 echo "Профиль:  ${PROFILE_DIR}  (постоянный, переживает перезагрузку)"
 echo "CA SPKI:  ${SPKI}"
-echo "Сертификат в систему НЕ устанавливается — доверие задаётся флагом Chrome."
-echo "Запускаю Chrome…"
+echo ""
+echo "Запускаю Chrome через прокси..."
+echo "(предупреждение Chrome о флаге вверху окна — норма, игнорируйте)"
 
-# exec — заменяем процесс, чтобы Ctrl+C и коды возврата шли напрямую к Chrome.
-exec "$CHROME" \
+# Запускаем Chrome в фоне, подавляем его внутренний шум (updater, crashpad,
+# GCM и пр. — это НЕ связано с прокси, это фоновые сервисы самого Chrome).
+"$CHROME" \
   --proxy-server="http://${PROXY_HOST}:${PROXY_PORT}" \
   --ignore-certificate-errors-spki-list="${SPKI}" \
   --user-data-dir="${PROFILE_DIR}" \
   --no-first-run \
   --no-default-browser-check \
-  ${START_URL:+"$START_URL"}
+  ${START_URL:+"$START_URL"} \
+  >/dev/null 2>&1 &
+
+CHROME_PID=$!
+echo "Chrome запущен (PID: ${CHROME_PID}). Терминал можно закрыть."

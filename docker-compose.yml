@@ -1,18 +1,39 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wsi-postgres
+    environment:
+      - POSTGRES_DB=app
+      - POSTGRES_USER=app
+      - POSTGRES_PASSWORD=app_secret
+    ports:
+      - "127.0.0.1:${PG_PORT:-5432}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   backend:
     build: ./backend
     container_name: wsi-backend
     ports:
       - "${UI_PORT:-8888}:8000"   # веб-интерфейс + API (хост-порт можно переопределить: UI_PORT=9000)
     environment:
-      - DB_PATH=/data/app.db
+      - DATABASE_URL=postgresql://app:app_secret@postgres:5432/app
       - API_TOKEN=${API_TOKEN:-}          # токен для аутентификации API (пусто = без auth)
       - INTERNAL_TOKEN=${INTERNAL_TOKEN:-} # токен для внутреннего API аддона (пусто = без auth)
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8888}
       - MAX_LOGS=${MAX_LOGS:-50000}       # максимальное количество строк в таблице логов
     volumes:
-      - db-data:/data
       - ./INTERFACE.md:/app/INTERFACE.md:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   mitmproxy:
@@ -32,5 +53,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  db-data:
+  pg-data:
   mitm-certs:
