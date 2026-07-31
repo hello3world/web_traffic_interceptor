@@ -98,3 +98,13 @@ echo "(предупреждение Chrome о флаге вверху окна �
 
 CHROME_PID=$!
 echo "Chrome запущен (PID: ${CHROME_PID}). Терминал можно закрыть."
+
+# Если указан URL — прогреваем соединение (Cloudflare/WAF может отклонить
+# первый пакет запросов от нового клиента; один тихий запрос решает проблему).
+if [ -n "$START_URL" ]; then
+  DOMAIN=$(echo "$START_URL" | sed -E 's|https?://([^/]+).*|\1|')
+  curl -s --proxy "http://${PROXY_HOST}:${PROXY_PORT}" \
+    --cacert "$CA_PEM" \
+    -o /dev/null \
+    "https://${DOMAIN}/" 2>/dev/null || true
+fi
