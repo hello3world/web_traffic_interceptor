@@ -73,3 +73,66 @@ def build_internal_rules(rules: list[dict], settings: list[dict]) -> dict:
                 slot["body"] = casted
 
     return grouped
+
+
+def _assign_to_slot(slot: dict, r: dict, casted) -> None:
+    """Записать одно правило в слот направления (set_keys/replace_values/…).
+
+    Пропуск правил с пустыми обязательными полями — по тем же правилам, что в
+    build_internal_rules: set_key/set_path требуют match_key, replace_value
+    требует match_value.
+    """
+    if r["rule_type"] == "set_key" and r["match_key"]:
+        slot["set_keys"][r["match_key"]] = casted
+    elif r["rule_type"] == "replace_value" and r["match_value"] is not None:
+        slot["replace_values"][r["match_value"]] = casted
+    elif r["rule_type"] == "set_path" and r["match_key"]:
+        slot["set_paths"][r["match_key"]] = casted
+    elif r["rule_type"] == "set_body":
+        slot["body"] = casted
+
+
+def apply_scenario_overrides(
+    grouped: dict,
+    scenarios: list[dict],
+    scenario_rules: list[dict],
+) -> dict:
+    """Примёржить правила активных сценариев к сводке build_internal_rules.
+
+    Детерминизм (арх. §6.2, FR-M4): сценарии обходятся по id ПО УБЫВАНИЮ,
+    правила внутри сценария — по order_index ПО ВОЗРАСТАНИЮ. Следствие:
+    меньший id сценария записывается последним и ВЫИГРЫВАЕТ конфликт на
+    уровне слота (решение BA); внутри сценария выигрывает правило с большим
+    order_index; правило любого активного сценария перезаписывает
+    standalone-правило в том же слоте (§6.4, рабочее допущение). Учитываются
+    только enabled=TRUE правила (выключенные игнорируются — паритет с rules);
+    сценарий без включённых правил не влияет на payload. Кастинг значений
+    (_cast_value) и раскладка по направлениям request/response/both идентичны
+    build_internal_rules.
+
+    Инвариант ARCH-010: сокет активного сценария всегда присутствует в
+    grouped (FK RESTRICT + build_internal_rules создаёт бакет для каждой цели
+    из settings). Отсутствие бакета — программная ошибка (KeyError); защитный
+    setdefault не добавляется.
+    """
+    # Правила по сценариям; внутри сценария — по order_index по возрастанию.
+    rules_by_scenario: dict[int, list[dict]] = {}
+    for r in scenario_rules:
+        rules_by_scenario.setdefault(r["scenario_id"], []).append(r)
+    for rules in rules_by_scenario.values():
+        rules.sort(key=lambda r: r["order_index"])
+
+    # Сценарии по id по убыванию: меньший id записывается последним → выигрывает.
+    for scenario in sorted(scenarios, key=lambda s: s["id"], reverse=True):
+        bucket = grouped[scenario["socket"]]  # ARCH-010: бакет всегда есть
+        for r in rules_by_scenario.get(scenario["id"], []):
+            if not r["enabled"]:
+                continue
+            casted = _cast_value(r["new_value"], r["value_type"])
+            direction = r.get("direction") or "both"
+            if direction in ("request", "both"):
+                _assign_to_slot(bucket["request"], r, casted)
+            if direction in ("response", "both"):
+                _assign_to_slot(bucket["response"], r, casted)
+
+    return grouped

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 RuleType = Literal["set_key", "replace_value", "set_path", "set_body"]
 ValueType = Literal["string", "number", "boolean", "json"]
@@ -120,5 +120,76 @@ class MessageUpdate(BaseModel):
 
 class Message(MessageBase):
     id: int
+    created_at: str
+    updated_at: str
+
+
+# --------------------------------------------------------------------------
+# Сценарии (MVP «Сценарии»: арх. §4, §8.2, ADR-002/006)
+# --------------------------------------------------------------------------
+ScenarioStatus = Literal["inactive", "active"]
+
+
+class ScenarioRuleIn(BaseModel):
+    """Поля правила в документе сценария (без socket — он берётся из сценария)."""
+
+    rule_type: RuleType
+    # match_key хранит путь для set_path (симметрия с rules, ADR-002/U3)
+    match_key: str | None = None
+    match_value: str | None = None
+    new_value: str
+    value_type: ValueType = "string"
+    direction: Direction = "both"
+    enabled: bool = True
+
+
+class ScenarioIn(BaseModel):
+    """Whole-document запрос создания/обновления сценария (ADR-006).
+
+    Порядок массива rules задаёт order_index правил (0-based).
+    """
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    socket: str
+    rules: list[ScenarioRuleIn] = []
+
+
+class ScenarioRuleOut(BaseModel):
+    """Правило в ответе сценария (с id и порядком в редакторе)."""
+
+    id: int
+    order_index: int
+    rule_type: RuleType
+    match_key: str | None = None
+    match_value: str | None = None
+    new_value: str
+    value_type: ValueType
+    direction: Direction
+    enabled: bool
+
+
+class ScenarioDetail(BaseModel):
+    """Сценарий с полным набором правил (POST/GET/{id}/PUT/activate/deactivate)."""
+
+    id: int
+    name: str
+    description: str
+    socket: str
+    status: ScenarioStatus
+    created_at: str
+    updated_at: str
+    rules: list[ScenarioRuleOut]
+
+
+class ScenarioListItem(BaseModel):
+    """Элемент списка сценариев (GET /api/scenarios) с rules_count-агрегатом."""
+
+    id: int
+    name: str
+    description: str
+    socket: str
+    status: ScenarioStatus
+    rules_count: int
     created_at: str
     updated_at: str

@@ -1,4 +1,5 @@
-"""Запросы к БД для правил, логов, настроек сокетов и сохранённых сообщений."""
+"""Запросы к БД для правил, логов, настроек сокетов, сохранённых сообщений
+и сценариев."""
 
 import json
 
@@ -11,9 +12,38 @@ from .models import (
     MessageUpdate,
     RuleCreate,
     RuleUpdate,
+    ScenarioIn,
+    ScenarioRuleIn,
+    ScenarioStatus,
     SettingCreate,
     SettingUpdate,
 )
+
+
+# --------------------------------------------------------------------------
+# Исключения слоя данных: «признаки» для маппинга в HTTP-коды роутерами
+# (арх. §8.3, ARCH-002). Прочие ошибки БД здесь не перехватываются и уходят
+# в error_handling_middleware (500).
+# --------------------------------------------------------------------------
+class ScenarioNameConflictError(Exception):
+    """Дубль имени сценария (признак для HTTP 409)."""
+
+    def __init__(self, message: str = "scenario name already exists"):
+        super().__init__(message)
+
+
+class ScenarioTargetMissingError(Exception):
+    """Цель (settings.socket) не существует (признак для HTTP 422)."""
+
+    def __init__(self, message: str = "target not found"):
+        super().__init__(message)
+
+
+class TargetHasScenariosError(Exception):
+    """Удаление цели заблокировано: есть ссылающиеся сценарии (признак 409)."""
+
+    def __init__(self, message: str = "target has scenarios"):
+        super().__init__(message)
 
 
 # --------------------------------------------------------------------------
@@ -95,16 +125,34 @@ async def create_setting(pool: asyncpg.Pool, s: SettingCreate) -> dict:
     return row_to_dict(row)
 
 
+async def _has_scenarios(pool: asyncpg.Pool, socket: str) -> bool:
+    """Есть ли сценарии, ссылающиеся на socket (защита целей, ADR-004)."""
+    count = await pool.fetchval("SELECT COUNT(*) FROM scenarios WHERE socket = $1", socket)
+    return bool(count)
+
+
 async def delete_setting(pool: asyncpg.Pool, socket: str) -> bool:
-    # Удаляем цель вместе с её правилами.
-    await pool.execute("DELETE FROM rules WHERE socket = $1", socket)
-    result = await pool.execute("DELETE FROM settings WHERE socket = $1", socket)
+    """Удалить цель вместе с её правилами.
+
+    Защита целей (ADR-004): при наличии сценариев, ссылающихся на socket,
+    удаление блокируется — поднимается TargetHasScenariosError (признак 409;
+    политика ARCH-001 — любой сценарий, активный или нет). FK ON DELETE
+    RESTRICT — второй барьер на гонку (ARCH-002): ForeignKeyViolationError
+    маппится в тот же признак.
+    """
+    if await _has_scenarios(pool, socket):
+        raise TargetHasScenariosError()
+    try:
+        # Удаляем цель вместе с её правилами.
+        await pool.execute("DELETE FROM rules WHERE socket = $1", socket)
+        result = await pool.execute("DELETE FROM settings WHERE socket = $1", socket)
+    except asyncpg.ForeignKeyViolationError as exc:
+        # Гонка: сценарий на socket появился между проверкой и удалением.
+        raise TargetHasScenariosError() from exc
     return result and int(result.split()[-1]) > 0
 
 
-async def update_setting(
-    pool: asyncpg.Pool, socket: str, patch: SettingUpdate
-) -> dict | None:
+async def update_setting(pool: asyncpg.Pool, socket: str, patch: SettingUpdate) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
         parts = []
@@ -115,11 +163,188 @@ async def update_setting(
         idx = len(values) + 1
         values.append(socket)
         assignments = ", ".join(parts)
-        await pool.execute(
-            f"UPDATE settings SET {assignments} WHERE socket = ${idx}", *values
-        )
+        await pool.execute(f"UPDATE settings SET {assignments} WHERE socket = ${idx}", *values)
     row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", socket)
     return row_to_dict(row) if row else None
+
+
+# --------------------------------------------------------------------------
+# SCENARIOS (MVP «Сценарии»: арх. §4, §8.2/8.3, ADR-002/004/006)
+# --------------------------------------------------------------------------
+async def _target_exists(pool: asyncpg.Pool, socket: str) -> bool:
+    """Предварительная проверка существования цели (арх. §8.3)."""
+    row = await pool.fetchrow("SELECT 1 FROM settings WHERE socket = $1", socket)
+    return row is not None
+
+
+async def _insert_scenario_rules(
+    conn: asyncpg.Connection,
+    scenario_id: int,
+    rules: list[ScenarioRuleIn],
+) -> None:
+    """INSERT правил сценария; order_index = позиция в массиве (0-based)."""
+    for order_index, rule in enumerate(rules):
+        await conn.execute(
+            """INSERT INTO scenario_rules (scenario_id, rule_type, match_key,
+                                           match_value, new_value, value_type,
+                                           direction, enabled, order_index)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)""",
+            scenario_id,
+            rule.rule_type,
+            rule.match_key,
+            rule.match_value,
+            rule.new_value,
+            rule.value_type,
+            rule.direction,
+            rule.enabled,
+            order_index,
+        )
+
+
+async def create_scenario(pool: asyncpg.Pool, scenario: ScenarioIn) -> dict:
+    """Создать сценарий и его правила одной транзакцией (арх. §4.3).
+
+    Новый сценарий всегда status='inactive'. Маппинг исключений (ARCH-002):
+    UniqueViolationError → ScenarioNameConflictError (409),
+    ForeignKeyViolationError → ScenarioTargetMissingError (422, гонка: цель
+    удалена между проверкой и записью). Возвращает созданный сценарий
+    с правилами.
+    """
+    if not await _target_exists(pool, scenario.socket):
+        raise ScenarioTargetMissingError()
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            new_id = await conn.fetchval(
+                """INSERT INTO scenarios (name, description, socket, status)
+                       VALUES ($1, $2, $3, 'inactive')
+                       RETURNING id""",
+                scenario.name,
+                scenario.description,
+                scenario.socket,
+            )
+            await _insert_scenario_rules(conn, new_id, scenario.rules)
+    except asyncpg.UniqueViolationError as exc:
+        raise ScenarioNameConflictError() from exc
+    except asyncpg.ForeignKeyViolationError as exc:
+        # Гонка: цель удалена между предварительной проверкой и INSERT.
+        raise ScenarioTargetMissingError() from exc
+    result = await get_scenario(pool, new_id)
+    assert result is not None
+    return result
+
+
+async def list_scenarios(pool: asyncpg.Pool) -> list[dict]:
+    """Список сценариев (ORDER BY id) с rules_count-агрегатом, без правил."""
+    rows = await pool.fetch(
+        """SELECT s.*, COUNT(r.id) AS rules_count
+           FROM scenarios s
+           LEFT JOIN scenario_rules r ON r.scenario_id = s.id
+           GROUP BY s.id
+           ORDER BY s.id"""
+    )
+    return [row_to_dict(r) for r in rows]
+
+
+async def get_scenario(pool: asyncpg.Pool, scenario_id: int) -> dict | None:
+    """Сценарий + правила (ORDER BY order_index); None при отсутствии."""
+    row = await pool.fetchrow("SELECT * FROM scenarios WHERE id = $1", scenario_id)
+    if row is None:
+        return None
+    result = row_to_dict(row)
+    rule_rows = await pool.fetch(
+        "SELECT * FROM scenario_rules WHERE scenario_id = $1 ORDER BY order_index",
+        scenario_id,
+    )
+    result["rules"] = [row_to_dict(r) for r in rule_rows]
+    return result
+
+
+async def update_scenario(
+    pool: asyncpg.Pool, scenario_id: int, scenario: ScenarioIn
+) -> dict | None:
+    """Whole-document обновление одной транзакцией (ADR-006, арх. §4.3).
+
+    UPDATE метаданных (updated_at = NOW()) + DELETE всех правил + INSERT
+    новых; status НЕ меняется (активация — отдельная операция). Возвращает
+    None, если сценария с таким id нет. Маппинг исключений — как у
+    create_scenario (ARCH-002).
+    """
+    if not await _target_exists(pool, scenario.socket):
+        raise ScenarioTargetMissingError()
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            updated = await conn.execute(
+                """UPDATE scenarios
+                       SET name = $1, description = $2, socket = $3,
+                           updated_at = NOW()
+                       WHERE id = $4""",
+                scenario.name,
+                scenario.description,
+                scenario.socket,
+                scenario_id,
+            )
+            if int(updated.split()[-1]) == 0:
+                return None
+            await conn.execute(
+                "DELETE FROM scenario_rules WHERE scenario_id = $1",
+                scenario_id,
+            )
+            await _insert_scenario_rules(conn, scenario_id, scenario.rules)
+    except asyncpg.UniqueViolationError as exc:
+        raise ScenarioNameConflictError() from exc
+    except asyncpg.ForeignKeyViolationError as exc:
+        # Гонка: цель удалена между предварительной проверкой и UPDATE.
+        raise ScenarioTargetMissingError() from exc
+    result = await get_scenario(pool, scenario_id)
+    assert result is not None
+    return result
+
+
+async def delete_scenario(pool: asyncpg.Pool, scenario_id: int) -> bool:
+    """Удалить сценарий; правила удаляются FK ON DELETE CASCADE (FR-M1)."""
+    result = await pool.execute("DELETE FROM scenarios WHERE id = $1", scenario_id)
+    return int(result.split()[-1]) > 0
+
+
+async def set_scenario_status(
+    pool: asyncpg.Pool, scenario_id: int, status: ScenarioStatus
+) -> dict | None:
+    """Установить статус сценария: UPDATE без предусловий (идемпотентно)
+    + updated_at = NOW(). Возвращает обновлённый сценарий с правилами
+    или None при отсутствии id."""
+    result = await pool.execute(
+        "UPDATE scenarios SET status = $1, updated_at = NOW() WHERE id = $2",
+        status,
+        scenario_id,
+    )
+    if int(result.split()[-1]) == 0:
+        return None
+    updated = await get_scenario(pool, scenario_id)
+    assert updated is not None
+    return updated
+
+
+async def list_active_scenarios_with_rules(
+    pool: asyncpg.Pool,
+) -> tuple[list[dict], list[dict]]:
+    """Активные сценарии (ORDER BY id) и их правила для delivery (TASK-06).
+
+    Правила возвращаются полностью — включённые и выключенные: фильтр
+    enabled выполняется в мёрже, паритет с rules (арх. §6.2). При отсутствии
+    активных сценариев второй запрос к БД не выполняется (арх. §10).
+    """
+    scenario_rows = await pool.fetch("SELECT * FROM scenarios WHERE status = 'active' ORDER BY id")
+    scenarios = [row_to_dict(r) for r in scenario_rows]
+    if not scenarios:
+        return [], []
+    ids = [s["id"] for s in scenarios]
+    rule_rows = await pool.fetch(
+        "SELECT * FROM scenario_rules WHERE scenario_id = ANY($1) "
+        "ORDER BY scenario_id, order_index",
+        ids,
+    )
+    rules = [row_to_dict(r) for r in rule_rows]
+    return scenarios, rules
 
 
 # --------------------------------------------------------------------------
@@ -142,9 +367,9 @@ async def insert_log(pool: asyncpg.Pool, log: LogIn) -> dict:
     if log.changed_paths:
         changed = list(set(log.changed_paths))
         n = len(changed)
-        # Плейсхолдеры: $1 = socket, $2..$n+1 = changed_paths (для match_key),
-        # $n+2..$2n+1 = те же changed_paths (для set_body check).
-        ph1 = ", ".join(f"${i+1}" for i in range(n))
+        # Плейсхолдеры: $1 = socket, $2..$n+1 = changed_paths; тот же
+        # диапазон переиспользуется в set_body-ветке (одни и те же значения).
+        ph1 = ", ".join(f"${i + 2}" for i in range(n))
         await pool.execute(
             f"""UPDATE rules SET match_count = match_count + 1,
                      last_match_at = NOW()
@@ -225,9 +450,7 @@ async def create_message(pool: asyncpg.Pool, msg: MessageCreate) -> dict:
     return result
 
 
-async def update_message(
-    pool: asyncpg.Pool, message_id: int, patch: MessageUpdate
-) -> dict | None:
+async def update_message(pool: asyncpg.Pool, message_id: int, patch: MessageUpdate) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
         parts = []
@@ -243,9 +466,7 @@ async def update_message(
                 idx += 1
         values.append(message_id)
         assignments = ", ".join(parts)
-        await pool.execute(
-            f"UPDATE messages SET {assignments} WHERE id = ${idx}", *values
-        )
+        await pool.execute(f"UPDATE messages SET {assignments} WHERE id = ${idx}", *values)
     return await get_message(pool, message_id)
 
 

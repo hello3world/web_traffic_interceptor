@@ -4,6 +4,10 @@ FROM mitmproxy/mitmproxy:11
 # поэтому берём готовый официальный образ mitmproxy и не ставим ничего через pip.
 # Это заодно обходит проблемы с TLS/сертификатами при доступе к pypi.org.
 COPY addon.py /app/addon.py
+# Rule engine (арх. §7): чистые функции матчинга/применения правил вынесены в
+# пакет engine/ (TASK-02). mitmdump -s /app/addon.py делает каталог скрипта
+# импортируемым, поэтому `import engine` в аддоне работает (приёмка — арх. §7.2 п.4).
+COPY engine/ /app/engine/
 
 # 8080 — HTTP/WS-прокси. CA-сертификаты официальный образ хранит в ~/.mitmproxy
 # (/home/mitmproxy/.mitmproxy) — этот каталог монтируется как том mitm-certs.

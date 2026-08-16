@@ -25,11 +25,14 @@ async def fresh_db():
     """Чистая БД для каждого теста."""
     await database.init_db()
     yield
-    # Очищаем таблицы между тестами.
+    # Очищаем таблицы между тестами. Порядок — с учётом FK: дети раньше
+    # родителей (арх. §14.2): scenario_rules → scenarios → rules → logs →
+    # settings → messages.
+    # Примечание: asyncpg выполняет каждый оператор вне явной транзакции
+    # (autocommit), отдельный commit для Pool не нужен (и отсутствует).
     conn = await database.get_db()
-    for table in ("rules", "logs", "settings", "messages"):
+    for table in ("scenario_rules", "scenarios", "rules", "logs", "settings", "messages"):
         await conn.execute(f"DELETE FROM {table}")
-    await conn.commit()
 
 
 @pytest_asyncio.fixture

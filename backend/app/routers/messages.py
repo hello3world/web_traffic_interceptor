@@ -63,8 +63,7 @@ async def api_generate_rules(message_id: int, all: bool = False):
     try:
         created = await crud.generate_path_rules(db, msg, all_fields=all)
     except json.JSONDecodeError:
-        raise HTTPException(
-            status_code=400, detail="некорректный JSON в сообщении") from None
+        raise HTTPException(status_code=400, detail="некорректный JSON в сообщении") from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"created": len(created), "rules": created}

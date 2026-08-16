@@ -100,6 +100,59 @@ CREATE TABLE IF NOT EXISTS messages (
 """
 
 
+# -------------------------------------------------------------------------
+# Версионированные миграции (арх. §5, ADR-005)
+# -------------------------------------------------------------------------
+# Список только пополняется: применённые версии никогда не редактируются.
+# Легаси-таблицы описаны замороженными SCHEMA/_migrate(); новые объекты
+# добавляются только здесь.
+MIGRATIONS: list[tuple[int, str, str]] = [
+    (
+        1,
+        "scenarios",
+        """
+-- Миграция 001: сценарии
+CREATE TABLE IF NOT EXISTS scenarios (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,              -- уникальность имени (FR-M1, 409)
+    description TEXT NOT NULL DEFAULT '',
+    socket      TEXT NOT NULL
+                REFERENCES settings(socket) ON DELETE RESTRICT,  -- ADR-004
+    status      TEXT NOT NULL DEFAULT 'inactive'
+                CHECK (status IN ('inactive', 'active')),
+    project_id  INTEGER,                           -- зарезервировано (решение C1):
+                                                   -- в MVP не используется, CRUD проектов нет
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_scenarios_status ON scenarios(status);
+
+-- Миграция 001: правила сценариев
+CREATE TABLE IF NOT EXISTS scenario_rules (
+    id          SERIAL PRIMARY KEY,
+    scenario_id INTEGER NOT NULL
+                REFERENCES scenarios(id) ON DELETE CASCADE,      -- FR-M1: каскад
+    rule_type   TEXT NOT NULL
+                CHECK (rule_type IN ('set_key','replace_value','set_path','set_body')),
+    match_key   TEXT,          -- ключ для set_key; ПУТЬ для set_path (ADR-002/U3)
+    match_value TEXT,          -- искомое значение для replace_value
+    new_value   TEXT NOT NULL,
+    value_type  TEXT NOT NULL DEFAULT 'string'
+                CHECK (value_type IN ('string','number','boolean','json')),
+    direction   TEXT NOT NULL DEFAULT 'both'
+                CHECK (direction IN ('request','response','both')),
+    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    order_index INTEGER NOT NULL DEFAULT 0        -- порядок в редакторе; детерминизм мёржа (§6)
+);
+CREATE INDEX IF NOT EXISTS idx_scenario_rules_scenario
+    ON scenario_rules(scenario_id, order_index);
+""",
+    ),
+    # будущие фазы добавляют (2, ...), (3, ...) — только append,
+    # никогда правка применённых
+]
+
+
 async def _new_pool() -> asyncpg.Pool:
     """Создать новый пул подключений."""
     return await asyncpg.create_pool(
@@ -247,6 +300,37 @@ async def _migrate(conn: asyncpg.Connection) -> None:
     )
 
 
+async def _run_versioned_migrations(conn: asyncpg.Connection) -> None:
+    """Применить неприменённые версионированные миграции (арх. §5, ADR-005).
+
+    Реестр применённых версий хранится в schema_migrations. Неприменённые
+    миграции выполняются по возрастанию версий, каждая — в отдельной
+    транзакции. Повторный запуск идемпотентен: IF NOT EXISTS в DDL плюс
+    реестр версий исключают повторное применение.
+    """
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version    INTEGER PRIMARY KEY,
+            name       TEXT NOT NULL,
+            applied_at TIMESTAMP NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    applied = {row["version"] for row in await conn.fetch("SELECT version FROM schema_migrations")}
+    for version, name, sql in sorted(MIGRATIONS, key=lambda m: m[0]):
+        if version in applied:
+            continue
+        async with conn.transaction():
+            await conn.execute(sql)
+            await conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)",
+                version,
+                name,
+            )
+        logger.info("Applied migration %d: %s", version, name)
+
+
 async def _enforce_log_retention(conn: asyncpg.Connection) -> None:
     """Удалить старые логи, превышающие MAX_LOGS. Запускается при старте."""
     if MAX_LOGS <= 0:
@@ -280,6 +364,8 @@ async def init_db() -> None:
                     await conn.execute(stmt)
             # Миграции
             await _migrate(conn)
+            # Версионированные миграции (арх. §5, ADR-005)
+            await _run_versioned_migrations(conn)
             # Retention
             await _enforce_log_retention(conn)
     except Exception:
