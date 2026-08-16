@@ -1115,7 +1115,8 @@ class TestInternalRulesScenarioDelivery:
         assert bucket["kind"] == "ws"
         # Правила сценария присутствуют в бакете цели.
         assert bucket["response"]["set_paths"]["miners[0].status"] == "offline"
-        assert bucket["response"]["set_keys"]["hashrate"] == 0  # кастинг number
+        # кастинг number
+        assert bucket["response"]["set_keys"]["hashrate"] == 0
         # standalone-правило осталось в том же бакете (direction=both).
         assert bucket["request"]["set_keys"]["a"] == "b"
         assert bucket["response"]["set_keys"]["a"] == "b"
