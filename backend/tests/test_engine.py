@@ -15,8 +15,7 @@ import pathlib
 import sys
 
 # Добавляем mitmproxy/ в sys.path для импорта пакета engine.
-_mitm_dir = str(pathlib.Path(
-    __file__).resolve().parent.parent.parent / "mitmproxy")
+_mitm_dir = str(pathlib.Path(__file__).resolve().parent.parent.parent / "mitmproxy")
 if _mitm_dir not in sys.path:
     sys.path.insert(0, _mitm_dir)
 
@@ -84,8 +83,7 @@ class TestParsePath:
         assert parse_path("chains[0].tempChip") == ["chains", 0, "tempChip"]
 
     def test_multiple_indices(self):
-        assert parse_path("data[1].items[3].value") == [
-            "data", 1, "items", 3, "value"]
+        assert parse_path("data[1].items[3].value") == ["data", 1, "items", 3, "value"]
 
     def test_index_only(self):
         assert parse_path("[2]") == [2]
@@ -293,8 +291,7 @@ class TestApplyDirection:
         assert result["chains"][0]["tempChip"] == 42
 
     def test_combined_set_keys_and_paths(self):
-        dir_cfg = {"set_keys": {"a": 100},
-                   "set_paths": {"b.c": 200}, "body": None}
+        dir_cfg = {"set_keys": {"a": 100}, "set_paths": {"b.c": 200}, "body": None}
         data = {"a": 1, "b": {"c": 2}}
         changed, result, paths = apply_direction(data, dir_cfg)
         assert changed is True
@@ -315,8 +312,7 @@ class TestDetectSocket:
             "generic": {"url_match": "example.com", "enabled": True, "kind": "ws"},
             "specific": {"url_match": "example.com/ws/v2", "enabled": True, "kind": "ws"},
         }
-        result = detect_socket(
-            "ws://example.com/ws/v2/data", grouped, kind="ws")
+        result = detect_socket("ws://example.com/ws/v2/data", grouped, kind="ws")
         assert result == "specific"
 
     def test_kind_filter_ws(self):
@@ -332,8 +328,7 @@ class TestDetectSocket:
             "httpTarget": {"url_match": "example.com/api", "enabled": True, "kind": "http"},
             "wsTarget": {"url_match": "example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = detect_socket(
-            "http://example.com/api/data", grouped, kind="http")
+        result = detect_socket("http://example.com/api/data", grouped, kind="http")
         assert result == "httpTarget"
 
     def test_kind_defaults_to_ws(self):
@@ -341,10 +336,8 @@ class TestDetectSocket:
         grouped = {
             "target": {"url_match": "example.com/ws", "enabled": True},
         }
-        assert detect_socket("ws://example.com/ws",
-                             grouped, kind="ws") == "target"
-        assert detect_socket("http://example.com/ws",
-                             grouped, kind="http") is None
+        assert detect_socket("ws://example.com/ws", grouped, kind="ws") == "target"
+        assert detect_socket("http://example.com/ws", grouped, kind="http") is None
 
     def test_http_method_match(self):
         grouped = {
@@ -355,8 +348,7 @@ class TestDetectSocket:
                 "method": "POST",
             },
         }
-        result = detect_socket("http://example.com/api",
-                               grouped, kind="http", method="POST")
+        result = detect_socket("http://example.com/api", grouped, kind="http", method="POST")
         assert result == "postOnly"
 
     def test_http_method_mismatch_skipped(self):
@@ -368,8 +360,7 @@ class TestDetectSocket:
                 "method": "POST",
             },
         }
-        result = detect_socket("http://example.com/api",
-                               grouped, kind="http", method="GET")
+        result = detect_socket("http://example.com/api", grouped, kind="http", method="GET")
         assert result is None
 
     def test_http_method_case_insensitive(self):
@@ -381,16 +372,14 @@ class TestDetectSocket:
                 "method": "post",
             },
         }
-        result = detect_socket("http://example.com",
-                               grouped, kind="http", method="POST")
+        result = detect_socket("http://example.com", grouped, kind="http", method="POST")
         assert result == "target"
 
     def test_http_null_method_matches_any(self):
         grouped = {
             "any": {"url_match": "example.com", "enabled": True, "kind": "http", "method": None},
         }
-        assert detect_socket("http://example.com", grouped,
-                             kind="http", method="DELETE") == "any"
+        assert detect_socket("http://example.com", grouped, kind="http", method="DELETE") == "any"
 
     def test_disabled_target_skipped(self):
         grouped = {

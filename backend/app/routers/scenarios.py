@@ -37,8 +37,7 @@ async def api_create_scenario(scenario: ScenarioIn):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except crud.ScenarioTargetMissingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    logger.info("scenario %s: id=%d name=%s", "created",
-                created["id"], created["name"])
+    logger.info("scenario %s: id=%d name=%s", "created", created["id"], created["name"])
     return created
 
 
@@ -67,8 +66,7 @@ async def api_update_scenario(scenario_id: int, scenario: ScenarioIn):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="scenario not found")
-    logger.info("scenario %s: id=%d name=%s", "updated",
-                updated["id"], updated["name"])
+    logger.info("scenario %s: id=%d name=%s", "updated", updated["id"], updated["name"])
     return updated
 
 
@@ -83,8 +81,7 @@ async def api_delete_scenario(scenario_id: int):
     if not ok:
         # Гонка: сценарий удалён конкурентно между проверкой и DELETE.
         raise HTTPException(status_code=404, detail="scenario not found")
-    logger.info("scenario %s: id=%d name=%s", "deleted",
-                scenario["id"], scenario["name"])
+    logger.info("scenario %s: id=%d name=%s", "deleted", scenario["id"], scenario["name"])
     return {"ok": True}
 
 
@@ -95,8 +92,7 @@ async def api_activate_scenario(scenario_id: int):
     updated = await crud.set_scenario_status(db, scenario_id, "active")
     if updated is None:
         raise HTTPException(status_code=404, detail="scenario not found")
-    logger.info("scenario %s: id=%d name=%s", "activated",
-                updated["id"], updated["name"])
+    logger.info("scenario %s: id=%d name=%s", "activated", updated["id"], updated["name"])
     return updated
 
 
@@ -107,6 +103,5 @@ async def api_deactivate_scenario(scenario_id: int):
     updated = await crud.set_scenario_status(db, scenario_id, "inactive")
     if updated is None:
         raise HTTPException(status_code=404, detail="scenario not found")
-    logger.info("scenario %s: id=%d name=%s", "deactivated",
-                updated["id"], updated["name"])
+    logger.info("scenario %s: id=%d name=%s", "deactivated", updated["id"], updated["name"])
     return updated

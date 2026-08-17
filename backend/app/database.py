@@ -19,9 +19,7 @@ import asyncpg
 
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app"
-)
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
 MAX_LOGS = int(os.environ.get("MAX_LOGS", "50000"))
 
 # Персистентный пул подключений. Создаётся в init_db(), закрывается в close_db().
@@ -188,41 +186,40 @@ async def _migrate(conn: asyncpg.Connection) -> None:
     """Лёгкие миграции: добавить недостающие колонки/индексы."""
 
     # --- logs: event + kind ---
-    cols = {r["column_name"] for r in await conn.fetch(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'logs'"
-    )}
+    cols = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'logs'"
+        )
+    }
     if "event" not in cols:
-        await conn.execute(
-            "ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'"
-        )
+        await conn.execute("ALTER TABLE logs ADD COLUMN event TEXT NOT NULL DEFAULT 'message'")
     if "kind" not in cols:
-        await conn.execute(
-            "ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
-        )
+        await conn.execute("ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'")
 
     # --- settings: kind + method ---
-    scols = {r["column_name"] for r in await conn.fetch(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'settings'"
-    )}
-    if "kind" not in scols:
-        await conn.execute(
-            "ALTER TABLE settings ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'"
+    scols = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'settings'"
         )
+    }
+    if "kind" not in scols:
+        await conn.execute("ALTER TABLE settings ADD COLUMN kind TEXT NOT NULL DEFAULT 'ws'")
     if "method" not in scols:
         await conn.execute("ALTER TABLE settings ADD COLUMN method TEXT")
 
     # --- messages: kind + direction ---
-    mcols = {r["column_name"] for r in await conn.fetch(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'messages'"
-    )}
+    mcols = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'messages'"
+        )
+    }
     if "kind" not in mcols:
-        await conn.execute(
-            "ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'"
-        )
+        await conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'")
     if "direction" not in mcols:
-        await conn.execute(
-            "ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
-        )
+        await conn.execute("ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
 
     # --- rules: rule_type CHECK (set_path) ---
     # Получаем текущее определение CHECK-ограничения для rule_type.
@@ -243,22 +240,21 @@ async def _migrate(conn: asyncpg.Connection) -> None:
             "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
         )
         if check_name_row:
-            await conn.execute(
-                f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"'
-            )
+            await conn.execute(f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"')
         await conn.execute(
             "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
             "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
         )
 
     # --- rules: direction ---
-    rcols = {r["column_name"] for r in await conn.fetch(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
-    )}
-    if "direction" not in rcols:
-        await conn.execute(
-            "ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'"
+    rcols = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
         )
+    }
+    if "direction" not in rcols:
+        await conn.execute("ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
 
     # --- rules: set_body (добавить в CHECK, если ещё нет) ---
     rule_def_row2 = await conn.fetchrow(
@@ -275,22 +271,21 @@ async def _migrate(conn: asyncpg.Connection) -> None:
             "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
         )
         if check_name_row:
-            await conn.execute(
-                f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"'
-            )
+            await conn.execute(f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"')
             await conn.execute(
                 "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
                 "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
             )
 
     # --- rules: match_count + last_match_at ---
-    rcols2 = {r["column_name"] for r in await conn.fetch(
-        "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
-    )}
-    if "match_count" not in rcols2:
-        await conn.execute(
-            "ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0"
+    rcols2 = {
+        r["column_name"]
+        for r in await conn.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
         )
+    }
+    if "match_count" not in rcols2:
+        await conn.execute("ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0")
     if "last_match_at" not in rcols2:
         await conn.execute("ALTER TABLE rules ADD COLUMN last_match_at TIMESTAMP")
 
@@ -338,14 +333,11 @@ async def _enforce_log_retention(conn: asyncpg.Connection) -> None:
     count = await conn.fetchval("SELECT COUNT(*) FROM logs")
     if count > MAX_LOGS:
         await conn.execute(
-            "DELETE FROM logs WHERE id NOT IN "
-            "(SELECT id FROM logs ORDER BY id DESC LIMIT $1)",
+            "DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT $1)",
             MAX_LOGS,
         )
         removed = count - MAX_LOGS
-        logger.info(
-            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS
-        )
+        logger.info("Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
 
 
 async def init_db() -> None:
@@ -372,5 +364,4 @@ async def init_db() -> None:
         await pool.close()
         raise
     _pool = pool
-    logger.info("Database initialized (PostgreSQL): %s",
-                DATABASE_URL.split("@")[-1])
+    logger.info("Database initialized (PostgreSQL): %s", DATABASE_URL.split("@")[-1])

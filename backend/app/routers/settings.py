@@ -40,8 +40,7 @@ async def api_delete_setting(socket: str):
     except crud.TargetHasScenariosError as exc:
         # ADR-004: цель со сценариями не удаляется. Политика ARCH-001 —
         # блокирует любой сценарий (активный или неактивный).
-        raise HTTPException(
-            status_code=409, detail="target has scenarios") from exc
+        raise HTTPException(status_code=409, detail="target has scenarios") from exc
     if not ok:
         raise HTTPException(status_code=404, detail="socket not found")
     return {"ok": True}

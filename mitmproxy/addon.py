@@ -74,8 +74,7 @@ def _http_post_json(url: str, payload: dict, timeout: float = HTTP_TIMEOUT) -> N
     data = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     headers.update(_auth_headers())
-    req = urllib.request.Request(
-        url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         resp.read()
 
@@ -100,8 +99,7 @@ class Interceptor:
                 self._rules_cache = data
                 self._rules_ts = time.monotonic()
             except Exception as exc:  # backend недоступен — не рушим прокси
-                logger.warning(
-                    "Не удалось получить правила из backend: %s", exc)
+                logger.warning("Не удалось получить правила из backend: %s", exc)
             return self._rules_cache
 
     def _detect_socket(self, url: str, rules: dict, kind: str = "ws", method=None):
@@ -173,12 +171,10 @@ class Interceptor:
 
         cfg = rules.get(socket, {})
         # WS: сервер→клиент — читаем букет response
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             message.text = after_text
             logger.info("[%s] изменено", socket)
         else:
@@ -200,8 +196,7 @@ class Interceptor:
             return  # WebSocket-рукопожатие обрабатывается websocket_*
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
             return
         raw = flow.request.text
@@ -213,12 +208,10 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("request", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("request", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.request.text = after_text
             logger.info("[%s] request изменён", socket)
         await self._push_log(
@@ -239,8 +232,7 @@ class Interceptor:
             return
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
             return
         raw = flow.response.text
@@ -252,12 +244,10 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.response.text = after_text
             logger.info("[%s] response изменён", socket)
         await self._push_log(
