@@ -19,7 +19,8 @@ from unittest.mock import patch
 import pytest
 
 # Добавляем mitmproxy/ в sys.path для импорта аддона (приём из test_addon.py).
-_mitm_dir = str(pathlib.Path(__file__).resolve().parent.parent.parent / "mitmproxy")
+_mitm_dir = str(pathlib.Path(
+    __file__).resolve().parent.parent.parent / "mitmproxy")
 if _mitm_dir not in sys.path:
     sys.path.insert(0, _mitm_dir)
 
@@ -114,7 +115,8 @@ class TestUnmatchedHttpLogged:
     @pytest.mark.asyncio
     async def test_unknown_request_logged(self, interceptor, posts):
         _prime_rules(interceptor, {})
-        flow = _FakeFlow(_FakeRequest("http://site.test/api/health", "POST", text='{"qa":"probe"}'))
+        flow = _FakeFlow(_FakeRequest(
+            "http://site.test/api/health", "POST", text='{"qa":"probe"}'))
         await interceptor.request(flow)
 
         assert len(posts) == 1
@@ -151,9 +153,11 @@ class TestUnmatchedHttpLogged:
         """Есть только WS-цели — чужой HTTP-трафик всё равно виден в логах."""
         _prime_rules(
             interceptor,
-            {"ws1": {"url_match": "site.test", "enabled": True, "kind": "ws", "response": {}}},
+            {"ws1": {"url_match": "site.test", "enabled": True,
+                     "kind": "ws", "response": {}}},
         )
-        flow = _FakeFlow(_FakeRequest("http://site.test/api/data", "POST", text='{"a":1}'))
+        flow = _FakeFlow(_FakeRequest(
+            "http://site.test/api/data", "POST", text='{"a":1}'))
         await interceptor.request(flow)
 
         assert len(posts) == 1
@@ -168,7 +172,8 @@ class TestUnmatchedHttpGates:
     @pytest.mark.asyncio
     async def test_non_json_request_not_logged(self, interceptor, posts):
         _prime_rules(interceptor, {})
-        flow = _FakeFlow(_FakeRequest("http://site.test/page", "GET", text="<html></html>"))
+        flow = _FakeFlow(_FakeRequest(
+            "http://site.test/page", "GET", text="<html></html>"))
         await interceptor.request(flow)
         assert posts == []
 
@@ -188,7 +193,8 @@ class TestUnmatchedHttpGates:
         await interceptor.request(_FakeFlow(_FakeRequest("http://site.test/", "GET", text="")))
         await interceptor.request(_FakeFlow(_FakeRequest("http://site.test/", "GET", text=None)))
         await interceptor.response(
-            _FakeFlow(_FakeRequest("http://site.test/", "GET"), response=_FakeMessage(text=""))
+            _FakeFlow(_FakeRequest("http://site.test/", "GET"),
+                      response=_FakeMessage(text=""))
         )
         assert posts == []
 
@@ -220,7 +226,8 @@ class TestMatchedHttpUnchanged:
         rules = {"known-api": _http_bucket()}
         rules["known-api"]["request"]["set_keys"] = {"a": 7}
         _prime_rules(interceptor, rules)
-        req = _FakeRequest("http://site.test/example.com/known/data", "POST", text='{"a":1}')
+        req = _FakeRequest(
+            "http://site.test/example.com/known/data", "POST", text='{"a":1}')
         await interceptor.request(_FakeFlow(req))
 
         assert len(posts) == 1
