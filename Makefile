@@ -7,6 +7,13 @@
 
 .PHONY: up down build test lint format typecheck logs browser help ca-cert
 
+# Бинарники предпочитаем из .venv (ruff ставится бинарником; mypy/pytest
+# запускаем модулями через $(PY) — обёртки-шимы в .venv/bin могут иметь устаревший
+# shebang после перемещения проекта). Фолбэк на PATH, если .venv не создано.
+VENVBIN := $(CURDIR)/.venv/bin
+PY   := $(if $(wildcard $(VENVBIN)/python),$(VENVBIN)/python,python3)
+RUFF := $(if $(wildcard $(VENVBIN)/ruff),$(VENVBIN)/ruff,ruff)
+
 help: ## Показать эту справку
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -40,14 +47,15 @@ ca-cert: ## Скопировать CA-сертификат из контейне
 	docker cp wsi-mitmproxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ./mitmproxy-ca-cert.pem
 
 test: ## Запустить тесты
-	cd backend && python -m pytest tests/ -v
+	cd backend && $(PY) -m pytest tests/ -v
 
-lint: ## Проверить код (ruff check + mypy)
-	ruff check backend/app/ backend/tests/ mitmproxy/
-	mypy backend/app/
+lint: ## Проверить код как в CI (ruff check + ruff format --check + mypy)
+	$(RUFF) check backend/app/ backend/tests/ mitmproxy/
+	$(RUFF) format --check backend/app/ backend/tests/ mitmproxy/
+	$(PY) -m mypy backend/app/
 
 format: ## Отформатировать код (ruff format)
-	ruff format backend/app/ backend/tests/ mitmproxy/
+	$(RUFF) format backend/app/ backend/tests/ mitmproxy/
 
 typecheck: ## Проверка типов (mypy)
-	mypy backend/app/
+	$(PY) -m mypy backend/app/

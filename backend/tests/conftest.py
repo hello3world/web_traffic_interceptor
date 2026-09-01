@@ -41,8 +41,7 @@ _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Порядок очистки таблиц с учётом FK: дети раньше родителей (арх. §14.2):
 # scenario_rules → scenarios → rules → logs → settings → messages.
-CLEANUP_TABLES = ("scenario_rules", "scenarios", "rules",
-                  "logs", "settings", "messages")
+CLEANUP_TABLES = ("scenario_rules", "scenarios", "rules", "logs", "settings", "messages")
 
 # Безопасный DSN помещаем в окружение ДО импорта модулей приложения:
 # app.database читает DATABASE_URL при импорте. Без этого дефолтом остался бы

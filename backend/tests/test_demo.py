@@ -26,8 +26,7 @@ from app.demo import (
 pytestmark = pytest.mark.asyncio
 
 # Добавляем mitmproxy/ в sys.path для импорта движка (приём из test_engine.py).
-_mitm_dir = str(pathlib.Path(
-    __file__).resolve().parent.parent.parent / "mitmproxy")
+_mitm_dir = str(pathlib.Path(__file__).resolve().parent.parent.parent / "mitmproxy")
 if _mitm_dir not in sys.path:
     sys.path.insert(0, _mitm_dir)
 
@@ -121,8 +120,7 @@ class TestDemoApi:
         settings = (await client.get("/api/settings")).json()
         assert any(s["socket"] == DEMO_SOCKET for s in settings)
         rules = (await client.get("/api/rules")).json()
-        assert any(r["socket"] == DEMO_SOCKET and r["rule_type"]
-                   == "replace_value" for r in rules)
+        assert any(r["socket"] == DEMO_SOCKET and r["rule_type"] == "replace_value" for r in rules)
 
     async def test_create_demo_target_idempotent(self, client):
         """Повторный POST не дублирует цель и сообщает created: false."""
