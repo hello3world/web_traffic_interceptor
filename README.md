@@ -61,10 +61,14 @@ Yes, the `backend` hostname works from your terminal: when a request goes
 through a proxy, the name is resolved by the proxy inside the Docker network,
 not by your machine — no `/etc/hosts` edits needed.
 
-> ⚠️ **Traffic only appears for configured targets.** The proxy sees
-> everything, but it captures and modifies only the requests that match a
-> *target* you created in the UI (**+ New target**). If the log is empty —
-> create a target first, or use `DEMO=1`, which creates the
+> ⚠️ **Rewrites only happen for configured targets.** The proxy sees
+> everything: unmatched WebSocket connections are logged as 🔌
+> connect/disconnect events, and unmatched HTTP requests/responses with a JSON
+> body are logged with the "не распознан" ("not recognized") badge. Both are
+> visible in the **Traffic** tab and can be filtered by type
+> (All / WS / HTTP). Rewrite rules, however, apply only to *targets* you
+> created in the UI (**+ New target**). If the log is empty — check that your
+> traffic actually goes through the proxy, or use `DEMO=1`, which creates the
 > `[DEMO] Demo endpoint` target automatically.
 
 Notes:
@@ -73,9 +77,9 @@ Notes:
   override in a `.env` file (see `.env.example`), e.g. `PG_PORT=5436`
   (`UI_PORT` and `PROXY_PORT` work the same way).
 - To route a browser through the proxy, use `./launch-chrome.sh`
-  (macOS/Linux) — it starts Chrome with the proxy preconfigured and trusts
-  the CA automatically. Any other HTTP client works too: point it at the
-  proxy `127.0.0.1:8887`.
+  (macOS/Linux) or `launch-chrome.ps1` (Windows, PowerShell) — they start
+  Chrome with the proxy preconfigured and trust the CA automatically. Any
+  other HTTP client works too: point it at the proxy `127.0.0.1:8887`.
 - Plain HTTP needs no certificate. For HTTPS/WSS you must trust the
   certificate from step 4 (see
   [CA certificate management](#управление-ca-сертификатом)) — or just use
@@ -128,7 +132,7 @@ before changing any of them.
 |---|---|---|
 | macOS | ✅ Verified | Full path tested, incl. `./launch-chrome.sh` and CA trust |
 | Linux | ✅ Verified | Full path tested; `./launch-chrome.sh` auto-detects Chrome/Chromium |
-| Windows | 🧪 Not verified | Expected to work with Docker Desktop + WSL2, but untested. A PowerShell equivalent of `launch-chrome.sh` (e.g. `launch-chrome.ps1`) is welcome! |
+| Windows | 🟡 Script included, unverified | Containers run via Docker Desktop + WSL2; `.\launch-chrome.ps1` (PowerShell) mirrors `launch-chrome.sh`. Not tested on a live machine yet — feedback welcome! See [Запуск на Windows](#запуск-на-windows) |
 
 ---
 
@@ -244,7 +248,8 @@ before changing any of them.
 
 - **Docker** и **Docker Compose** (Docker Desktop на macOS/Windows или Docker Engine на Linux).
 - **Google Chrome** (или Firefox) — браузер, который направим через прокси.
-- macOS / Linux / Windows. Примеры команд даны для **macOS** и **Linux**.
+- macOS / Linux / Windows. Примеры команд даны для **macOS** и **Linux**;
+  для Windows см. раздел [Запуск на Windows](#запуск-на-windows).
 
 ---
 
@@ -291,6 +296,39 @@ docker compose ps
 > Порты хоста можно переопределить: `UI_PORT=9000 PROXY_PORT=9090 docker compose up -d`.
 > Внутри контейнеров сервисы всегда слушают 8000 и 8080 — меняются только хост-порты.
 
+### Запуск на Windows
+
+Для нативного Windows есть аналог `launch-chrome.sh` — скрипт
+[`launch-chrome.ps1`](launch-chrome.ps1) (PowerShell 5.1+, входит в состав
+Windows 10/11). Контейнеры поднимаются так же (`docker compose up -d --build`
+на Docker Desktop с WSL2), затем:
+
+```powershell
+# из папки проекта
+cd путь\к\репозиторию
+.\launch-chrome.ps1 https://example.com
+```
+
+Если система не разрешает запуск скриптов:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\launch-chrome.ps1 https://example.com
+```
+
+Скрипт повторяет логику `launch-chrome.sh`: достаёт актуальный CA из контейнера,
+вычисляет отпечаток публичного ключа (SPKI) и запускает Chrome с флагом
+`--ignore-certificate-errors-spki-list` — **ставить сертификат в систему не нужно**.
+Отпечаток считается через `openssl`, если он доступен (есть вместе с Git for
+Windows), либо средствами .NET в **PowerShell 7** (`pwsh`); если ни то ни другое не
+найдено — скрипт подскажет, что установить. Переменные окружения те же: `PROXY_PORT`,
+`MITM_CONTAINER`, `WSI_CHROME_PROFILE`, `CHROME`.
+
+> ⚠️ Скрипт пока **не проверен на живом стенде** авторами (см.
+> [матрицу платформ](#platform-support)). Если что-то пошло не так — откройте
+> issue, либо воспользуйтесь ручным способом: запустите Chrome с флагом
+> `--proxy-server="http://127.0.0.1:8887"` и импортируйте `mitmproxy-ca-cert.pem`
+> в «Доверенные корневые центры сертификации» (`certlm.msc`).
+
 ---
 
 ## Полный сценарий использования
@@ -327,6 +365,7 @@ docker compose logs -f mitmproxy   # полезно держать открыт�
 ./launch-chrome.sh https://example.com   # сразу открыть сайт
 # или через Make:
 make browser
+# на Windows: .\launch-chrome.ps1 https://example.com
 ```
 
 **Как это работает:**
@@ -413,17 +452,20 @@ security find-certificate -c mitmproxy -Z /Library/Keychains/System.keychain | g
 ### Шаг 4. Найдите реальные цели сайта (WS и HTTP)
 
 Аддон логирует **все** проходящие WS-соединения, даже незнакомые — как события
-🔌 с бейджем «не распознан». Это удобно, чтобы узнать реальные URL сокетов.
+🔌 с бейджем «не распознан». Нераспознанные HTTP-запросы и ответы (тело
+которых парсится как JSON) тоже попадают в логи с тем же бейджем. Так удобно
+узнавать реальные URL сокетов и эндпоинтов.
 
 1. В браузере через прокси откройте тестируемый сайт и походите по нему
    (откройте страницы, где обновляются данные в реальном времени).
 2. Откройте наш UI <http://localhost:8888> → вкладка **Логи**.
 3. Смотрите события 🔌 «соединение открыто» — там будут реальные URL сокетов.
 
-> **HTTP ведёт себя иначе, чем WS.** Незнакомые WebSocket-соединения логируются
-> автоматически, а HTTP-запросы попадают в логи **только после** создания
-> HTTP-цели с подходящим `url_match` (чтобы не засорять логи всем трафиком
-> сайта). Чтобы узнать нужные HTTP-эндпоинты заранее, смотрите вкладку
+> **Правила применяются только к настроенным целям.** Незнакомый трафик —
+> и WS-соединения, и HTTP-запросы/ответы с JSON-телом — виден в логах с
+> бейджем «не распознан», но подмены к нему не применяются: правил для него
+> нет. Чтобы подменять значения, создайте цель с подходящим `url_match`
+> (Шаг 5). Нужные HTTP-эндпоинты также можно заранее посмотреть во вкладке
 > **Network** в DevTools браузера.
 
 **Пример** (что можно увидеть в логах):

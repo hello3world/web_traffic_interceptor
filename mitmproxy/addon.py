@@ -191,6 +191,30 @@ class Interceptor:
     def _is_ws_handshake(flow: http.HTTPFlow) -> bool:
         return flow.request.headers.get("Upgrade", "").lower() == "websocket"
 
+    async def _log_unmatched_http(
+        self, message: http.Request | http.Response, url: str, event: str
+    ) -> None:
+        """
+        Залогировать тело HTTP-запроса/ответа, не совпавшее ни с одной целью.
+
+        Гейты те же, что и для распознанных целей: только текстовые тела,
+        парсящиеся как JSON (пустые пропускаем; бинарные, где .text кидает
+        ValueError, — тоже). Подмены правил не применяются: для
+        нераспознанного сокета правил нет. Так нераспознанный HTTP-трафик
+        становится видимым в UI — аналогично 🔌-событиям для WS-соединений.
+        """
+        try:
+            raw = message.text
+        except ValueError:
+            return  # бинарное тело, не декодируемое в текст
+        if not raw:
+            return
+        try:
+            json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return  # не JSON — пропускаем без лога
+        await self._push_log(UNKNOWN_SOCKET, url, False, raw, None, event=event, kind="http")
+
     async def request(self, flow: http.HTTPFlow):
         if self._is_ws_handshake(flow):
             return  # WebSocket-рукопожатие обрабатывается websocket_*
@@ -198,6 +222,11 @@ class Interceptor:
         url = flow.request.pretty_url
         socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
+            # HTTP-трафик, не совпавший с целями, не выбрасываем молча:
+            # логируем его как «не распознан» (как и нераспознанные
+            # WS-соединения), чтобы он был виден в UI. Правила к нему не
+            # применяются — для нераспознанного сокета их нет.
+            await self._log_unmatched_http(flow.request, url, event="request")
             return
         raw = flow.request.text
         if not raw:
@@ -234,6 +263,8 @@ class Interceptor:
         url = flow.request.pretty_url
         socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
+            # Нераспознанный ответ тоже виден в логах (см. request()).
+            await self._log_unmatched_http(flow.response, url, event="response")
             return
         raw = flow.response.text
         if not raw:
