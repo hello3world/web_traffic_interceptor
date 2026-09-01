@@ -5,7 +5,7 @@
 # Использование: make <target>
 # --------------------------------------------------------------------------
 
-.PHONY: up down build test lint format typecheck logs browser help
+.PHONY: up down build test lint format typecheck logs browser help ca-cert
 
 help: ## Показать эту справку
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -32,6 +32,12 @@ db-shell: ## Подключиться к PostgreSQL
 cert: ## Показать информацию о CA-сертификате
 	@echo "--- CA-сертификат mitmproxy ---"
 	@docker compose exec mitmproxy openssl x509 -in /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem -noout -subject -dates -serial 2>/dev/null || echo "Контейнер не запущен. Сначала выполните: make up"
+
+# ВАЖНО: извлечённый сертификат НЕ КОММИТИТЬ — он уникален для каждой машины
+# и исключён из репозитория (.gitignore: *-ca-cert.pem).
+# Требуется запущенный контейнер: сначала выполните `make up`.
+ca-cert: ## Скопировать CA-сертификат из контейнера на хост
+	docker cp wsi-mitmproxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ./mitmproxy-ca-cert.pem
 
 test: ## Запустить тесты
 	cd backend && python -m pytest tests/ -v

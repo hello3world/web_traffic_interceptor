@@ -1,17 +1,48 @@
+# CI — WebTraffic Interceptor (TASK-006)
+#
+# Каждый пулл-риквест доказывает: линт + типы + полный тестовый набор + сборку.
+#
+# Особенности:
+# - Тесты защищены от наведения на боевую базу (TASK-002): обязателен TESTING=1,
+#   имя базы в DATABASE_URL должно заканчиваться на _test. Сервисный PostgreSQL
+#   поднимается как service GitHub Actions, базу app_test набор создаёт сам
+#   (подключение к служебной базе postgres под сервисными реквизитами).
+# - Команды гейтов совпадают с CONTRIBUTING.md / Makefile.
+
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
-    branches: [main]
 
 jobs:
   lint-and-test:
+    name: Lint + tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
+        # 3.12 — закреплено в проекте (pyproject.toml, Dockerfile);
+        # 3.13 — проверена локально: зависимости и набор проходят.
         python-version: ["3.12", "3.13"]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app_secret
+        ports:
+          # Внутри раннера сервис доступен на localhost:5432.
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -20,18 +51,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements*.txt') }}
-          restore-keys: ${{ runner.os }}-pip-
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements-dev.txt
+          # requirements-dev.txt включает requirements.txt;
+          # mitmproxy нужен для импорта аддона в тестах (митм-пакет).
+          pip install -r backend/requirements-dev.txt "mitmproxy==11.0.0"
 
       - name: Lint (ruff check)
         run: ruff check backend/app/ backend/tests/ mitmproxy/
@@ -44,4 +72,38 @@ jobs:
 
       - name: Run tests
         working-directory: backend
+        env:
+          # Защита изоляции тестовой БД (TASK-002): без TESTING=1 сессия
+          # прерывается; база обязана заканчиваться на _test. Базу app_test
+          # набор создаёт сам через служебную базу postgres.
+          TESTING: "1"
+          DATABASE_URL: postgresql://app:app_secret@localhost:5432/app_test
         run: python -m pytest tests/ -v --tb=short
+
+  docker-smoke:
+    name: Docker compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Хост-маппинг порта БД композа: нестандартный порт страхует от
+      # возможного конфликта с ПО раннера (внутри сети композа сервисы
+      # общаются напрямую, на контейнерные 5432 это не влияет).
+      PG_PORT: "5433"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: docker compose build --progress plain
+
+      - name: Start stack and wait for health
+        run: docker compose up -d --wait --wait-timeout 180
+
+      - name: Smoke request (API health)
+        run: |
+          curl -sf http://127.0.0.1:8888/api/health
+          echo
+          docker compose ps
+
+      - name: Shutdown stack
+        if: always()
+        run: docker compose down -v

@@ -3,7 +3,8 @@
 import { state, setWsStatus } from "./state.js";
 import { api } from "./api.js";
 import { t } from "./i18n.js";
-import { $, el, esc, toast, prettyJSON, nameBadge, KIND_BADGE, KIND_LABEL, skeletonRows } from "./utils.js";
+import { $, el, esc, toast, prettyJSON, nameBadge, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget } from "./utils.js";
+import { loadTargets } from "./targets.js";
 
 // ---------------------------------------------------------------------------
 // ЛОГИ
@@ -25,6 +26,7 @@ export function renderLogs() {
   list.innerHTML = "";
   const visible = state.logs.filter(logMatchesFilters);
   $("#logEmpty").classList.toggle("hidden", visible.length > 0);
+  renderDemoBanner();
   for (const log of visible) list.appendChild(logCard(log));
   if (!state.paused) window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -38,6 +40,51 @@ export function appendLog(log) {
   $("#logEmpty").classList.add("hidden");
   const list = $("#logList");
   list.insertBefore(logCard(log), list.firstChild);
+}
+
+// ---------------------------------------------------------------------------
+// Баннер пустого состояния (TASK-009): объясняет, что трафик появляется
+// только для настроенных целей, и предлагает создать демо-цель одним кликом.
+// Команда использует имя сервиса compose-сети (backend) — через прокси его
+// резолвит контейнер mitmproxy, а не клиент, поэтому правка /etc/hosts
+// не нужна.
+// ---------------------------------------------------------------------------
+export const DEMO_PROXY_CMD = "curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload";
+
+function buildDemoBanner() {
+  const box = el("div", "mt-6 mx-auto max-w-xl text-left bg-panel border border-edge rounded-lg p-4 space-y-3 fade-in");
+  box.id = "demoBanner";
+  box.appendChild(el("div", "text-sm font-semibold text-slate-200", esc(t("demo.bannerTitle"))));
+  box.appendChild(el("div", "text-xs text-slate-400 leading-relaxed", esc(t("demo.bannerText"))));
+  box.appendChild(el("div", "text-xs text-slate-500", esc(t("demo.bannerCmd"))));
+  box.appendChild(el("code", "block text-xs text-emerald-300 bg-panel2 border border-edge rounded px-3 py-2 font-mono whitespace-pre-wrap break-all", esc(DEMO_PROXY_CMD)));
+  const btn = el("button", "text-sm px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white disabled:opacity-50");
+  btn.textContent = t("demo.createBtn");
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await api("/api/demo/target", { method: "POST" });
+      toast(t("demo.created"));
+      await loadTargets(); // обновляет rail и выпадающие списки
+      renderLogs();        // демо-цель существует → баннер убирается
+    } catch (e) {
+      toast(e.message, "err");
+      btn.disabled = false;
+    }
+  });
+  box.appendChild(btn);
+  return box;
+}
+
+function renderDemoBanner() {
+  const box = $("#logEmpty");
+  const old = $("#demoBanner");
+  if (old) old.remove();
+  // Баннер показывается, только когда логов нет вовсе (не «скрыты фильтром»)
+  // и демо-цель ещё не создана. После создания баннер уходит.
+  const demoExists = state.targets.some((tgt) => isDemoTarget(tgt.socket));
+  if (state.logs.length > 0 || demoExists) return;
+  box.appendChild(buildDemoBanner());
 }
 
 function logCard(log) {
@@ -251,6 +298,7 @@ export function renderTrafficRail() {
       <span class="w-2 h-2 rounded-full ${st.connected ? "bg-emerald-500" : "bg-slate-600"}"></span>
       <span class="px-1 py-0.5 rounded border text-[10px] font-medium ${kindCls}">${esc(KIND_LABEL[tgt.kind || "ws"] || "WS")}</span>
       <span class="truncate flex-1 ${isActive ? "text-white" : "text-slate-300"}">${esc(tgt.socket)}</span>
+      ${isDemoTarget(tgt.socket) ? `<span class="px-1 rounded border text-[10px] ${DEMO_BADGE}">${esc(t("demo.badge"))}</span>` : ""}
       <span class="text-slate-500 text-[10px] tabular-nums">${st.msgCount > 0 ? st.msgCount : ""}</span>`;
     item.title = `${st.connected ? t("traffic.connected") : t("traffic.disconnected")} · ${st.msgCount} · ${st.lastTs ? relativeTime(st.lastTs) : ""}`;
     item.addEventListener("click", () => {

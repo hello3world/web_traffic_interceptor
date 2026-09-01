@@ -1,5 +1,143 @@
 # WebTraffic Interceptor
 
+<!-- TODO: добавить скриншот/гифку перед публикацией -->
+
+**Scenario-driven traffic modification for QA teams.** An open-source
+[mitmproxy](https://mitmproxy.org/) add-on with a web interface: intercept
+HTTP and WebSocket traffic between your browser (or any HTTP client) and the
+backend, and rewrite JSON payloads on the fly — through a UI, with
+declarative rules, no Python knowledge required.
+
+Force the rare states your backend never returns: an error payload, an empty
+list, an `offline` entity, a changed number in a WebSocket stream — and watch
+how your frontend reacts.
+
+## Key features
+
+- 🔀 Intercepts HTTP requests/responses and WebSocket frames (JSON bodies)
+- ✏️ Rewrite rules: `set_key`, `replace_value`, `set_path`, `set_body` —
+  for the request, the response, or both (HTTP)
+- 🎭 **Scenarios** — named rule sets you activate/deactivate with one action
+- 🖥️ Web UI: live traffic log, target/rule editors, RU/EN interface toggle
+- 🚀 One-command Docker Compose setup; `DEMO=1` gives you a modified request
+  in ~2 minutes with zero configuration
+- 🔒 Local-first: the UI, API and proxy are bound to `127.0.0.1` by default
+- 📴 Frontend assets are bundled locally — the interface works offline
+
+**Contents:** [Quick Start](#quick-start) · [Features](#features) ·
+[Security Notes](#security-notes) · [Platform Support](#platform-support) ·
+[Full Russian documentation](#содержание)
+
+---
+
+## Quick Start
+
+Prerequisites: Docker + Docker Compose; `git`, `make`, `curl` for the
+commands below.
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/hello3world/web_traffic_interceptor.git
+cd web_traffic_interceptor
+
+# 2. Start the stack (builds two small images on first run)
+docker compose up -d --build
+
+# 3. Open the web UI
+open http://127.0.0.1:8888   # macOS; on Linux: xdg-open http://127.0.0.1:8888
+
+# 4. (Only if you need HTTPS/WSS interception) extract the CA certificate
+make ca-cert
+
+# 5. First intercepted request — demo mode, zero configuration
+DEMO=1 docker compose up -d
+curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload
+```
+
+The last command returns the demo payload with `"status": "modified ✨"` —
+the value was rewritten by the demo rule while passing through the proxy, and
+the request appears in the web UI (**Traffic** tab) with a "changed" marker.
+Yes, the `backend` hostname works from your terminal: when a request goes
+through a proxy, the name is resolved by the proxy inside the Docker network,
+not by your machine — no `/etc/hosts` edits needed.
+
+> ⚠️ **Traffic only appears for configured targets.** The proxy sees
+> everything, but it captures and modifies only the requests that match a
+> *target* you created in the UI (**+ New target**). If the log is empty —
+> create a target first, or use `DEMO=1`, which creates the
+> `[DEMO] Demo endpoint` target automatically.
+
+Notes:
+
+- If a default port is taken (e.g. your own PostgreSQL on `5432`), persist an
+  override in a `.env` file (see `.env.example`), e.g. `PG_PORT=5436`
+  (`UI_PORT` and `PROXY_PORT` work the same way).
+- To route a browser through the proxy, use `./launch-chrome.sh`
+  (macOS/Linux) — it starts Chrome with the proxy preconfigured and trusts
+  the CA automatically. Any other HTTP client works too: point it at the
+  proxy `127.0.0.1:8887`.
+- Plain HTTP needs no certificate. For HTTPS/WSS you must trust the
+  certificate from step 4 (see
+  [CA certificate management](#управление-ca-сертификатом)) — or just use
+  `./launch-chrome.sh`, which does it for you.
+- The demo target and rule are marked `[DEMO]` — delete them anytime from the
+  UI.
+
+---
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Interception | HTTP requests/responses + WebSocket (incoming text frames); JSON bodies; gzip/br handled transparently |
+| Rewrite rules | `set_key` (by key name), `replace_value` (by value), `set_path` (exact JSON path), `set_body` (whole body) |
+| Directions | HTTP: request, response or both; WebSocket: server → client frames |
+| Scenarios | Named rule sets per target; one-click activate/deactivate; applied within ~2–3 s, no restarts |
+| Web UI | Live log stream, targets/rules editors, message-based rule builder, RU/EN toggle |
+| Setup | Docker Compose, one command; demo mode via `DEMO=1` |
+| HTTPS/WSS | Own local CA per machine (`make ca-cert`); `./launch-chrome.sh` for zero-setup browser trust |
+| Storage | PostgreSQL; captured traffic is stored in plaintext — see [Security Notes](#security-notes) |
+
+---
+
+## Security Notes
+
+The defaults are safe for single-user local use. Read [SECURITY.md](SECURITY.md)
+before changing any of them.
+
+- **UI/API are bound to `127.0.0.1` by default.** Publishing them to your LAN
+  is an explicit opt-in (`UI_BIND=0.0.0.0`) and **requires** `API_TOKEN` —
+  [interface exposure](SECURITY.md#сетевая-экспозиция-интерфейса-безопасный-дефолт-и-осознанный-опт-ин).
+- **The proxy is bound to `127.0.0.1`.** If you republish port `8887` (e.g.
+  for mobile testing), you create an unauthenticated proxy on your network.
+  `MITM_BLOCK_GLOBAL=true` (default) blocks clients from *public* IPs only —
+  devices from private LAN ranges are **not** blocked —
+  [open proxy warning + mobile testing checklist](SECURITY.md#открытый-прокси-предупреждение).
+- **Captured traffic is stored in plaintext** in PostgreSQL (full JSON bodies,
+  including cookies/tokens of matched targets) —
+  [data storage](SECURITY.md#хранение-данных-открытый-текст-в-postgresql).
+- **The CA certificate is unique per machine** — never commit it —
+  [CA lifecycle](SECURITY.md#жизненный-цикл-ca-сертификата).
+- Vulnerability reports: [SECURITY.md](SECURITY.md#сообщение-об-уязвимостях).
+
+---
+
+## Platform Support
+
+| Platform | Status | Notes |
+|---|---|---|
+| macOS | ✅ Verified | Full path tested, incl. `./launch-chrome.sh` and CA trust |
+| Linux | ✅ Verified | Full path tested; `./launch-chrome.sh` auto-detects Chrome/Chromium |
+| Windows | 🧪 Not verified | Expected to work with Docker Desktop + WSL2, but untested. A PowerShell equivalent of `launch-chrome.sh` (e.g. `launch-chrome.ps1`) is welcome! |
+
+---
+
+## 🇷🇺 Полная документация на русском
+
+Ниже — полное руководство на русском языке: как это работает, установка,
+полный сценарий использования, цели и типы правил, сценарии, диагностика
+проблем, управление CA-сертификатом, переменные окружения и безопасность.
+
 > **Аддон к mitmproxy** + веб-интерфейс для управления им.
 >
 > 📦 GitHub: https://github.com/hello3world/web_traffic_interceptor
@@ -126,6 +264,13 @@ open http://localhost:8888
 ```
 
 **Это всё. Сертификат устанавливать НЕ нужно.**
+
+> 🚀 Хотите увидеть работу за 2 минуты без настройки? Запустите с `DEMO=1`:
+> `DEMO=1 docker compose up -d --build`, затем выполните
+> `curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload` —
+> запрос появится в интерфейсе уже изменённым (демо-цель создастся сама).
+> Команда выполняется прямо на хосте: имя `backend` при запросе через прокси
+> резолвит сам прокси внутри сети Docker, поэтому править `/etc/hosts` не нужно.
 
 Скрипт `launch-chrome.sh` запускает Chrome с флагом `--ignore-certificate-errors-spki-list`,
 который говорит браузеру доверять **только** нашему CA-сертификату — автоматически.
@@ -678,7 +823,7 @@ curl -X DELETE "http://localhost:8888/api/scenarios/1"
 ```bash
 docker cp wsi-mitmproxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ./mitmproxy-ca-cert.pem
 # или через make:
-make cert
+make ca-cert
 ```
 
 ### Установка и доверие (macOS)
@@ -751,6 +896,9 @@ docker run --rm -p 8887:8080 --user root \
 
 > `host.docker.internal` — чтобы контейнер видел backend на хосте (macOS/Windows).
 > Если backend тоже в Docker — используйте Вариант A.
+> По умолчанию такой прокси блокирует клиентов с публичными адресами
+> (`block_global`); риски опубликованного порта и опт-аут — в
+> [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение).
 
 ### Вариант C. Локально, без Docker
 
@@ -775,6 +923,7 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 | Сервис    | Переменная       | По умолчанию              | Назначение                                   |
 |-----------|------------------|---------------------------|-----------------------------------------------|
 | compose   | `UI_PORT`        | `8888`                    | хост-порт веб-интерфейса (→ 8000)              |
+| compose   | `UI_BIND`        | `127.0.0.1`               | адрес привязки веб-интерфейса на хосте; `0.0.0.0` — доступ из локальной сети (обязателен `API_TOKEN`) |
 | compose   | `PROXY_PORT`     | `8887`                    | хост-порт прокси (→ 8080)                     |
 | compose   | `PG_PORT`        | `5432`                    | хост-порт PostgreSQL (→ 5432)                 |
 | backend   | `DATABASE_URL`   | `postgresql://app:app_secret@postgres:5432/app` | подключение к PostgreSQL      |
@@ -782,9 +931,11 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 | backend   | `INTERNAL_TOKEN` | *(пусто)*                 | токен для внутреннего API (аддон → backend). Должен совпадать в обоих контейнерах |
 | backend   | `CORS_ORIGINS`   | `http://localhost:8888`  | разрешённые CORS origins (через запятую)       |
 | backend   | `MAX_LOGS`       | `50000`                   | максимальное количество строк в таблице логов. 0 = отключить retention |
+| backend   | `DEMO`           | `0`                       | демо-режим первого запуска: `1` — идемпотентный сид демо-цели + правила (см. «Установка и запуск») |
 | mitmproxy | `BACKEND_URL`    | `http://backend:8000`     | адрес backend для правил и логов               |
 | mitmproxy | `RULES_TTL`      | `2.0`                     | TTL кэша правил в аддоне (сек)                 |
 | mitmproxy | `INTERNAL_TOKEN` | *(пусто)*                 | токен для авторизации на backend (должен совпадать с backend) |
+| mitmproxy | `MITM_BLOCK_GLOBAL` | `true`                    | защита от открытого прокси (`block_global`): блокировать клиентов с публичными адресами (клиенты из частных диапазонов НЕ блокируются); опт-аут для доверенной сети — `false` (см. [SECURITY.md](SECURITY.md)) |
 
 > `UI_PORT` / `PROXY_PORT` меняют только хост-порты; внутри контейнеров сервисы
 > слушают 8000 и 8080, поэтому `BACKEND_URL` менять не нужно.
@@ -795,20 +946,36 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 
 ## Безопасность
 
-По умолчанию инструмент работает **без аутентификации** — удобно для локальной
-разработки. Для развёртывания в общей сети рекомендуется включить защиту:
+По умолчанию веб-интерфейс и API публикуются только на `127.0.0.1` — они
+недоступны из сети, и инструмент работает **без аутентификации**, что удобно
+для локальной разработки на своей машине. Доступ из локальной сети — явный
+опт-ин, и при нём защита обязательна:
 
-1. **Аутентификация API** — задайте `API_TOKEN` и `INTERNAL_TOKEN` в `.env`.
+1. **Публикация интерфейса** — по умолчанию `UI_BIND=127.0.0.1` (порт только на
+   `127.0.0.1`). Чтобы открыть доступ из локальной сети, задайте `UI_BIND=0.0.0.0`
+   — в этом режиме **необходимо** включить аутентификацию (`API_TOKEN`), иначе
+   любой в сети получит полный доступ к перехваченному трафику и управлению
+   правилами. Эндпоинт `/api/config` отдаёт токен только аутентифицированным
+   клиентам.
+2. **Аутентификация API** — задайте `API_TOKEN` и `INTERNAL_TOKEN` в `.env`.
    UI автоматически передаёт токен в заголовке `Authorization: Bearer …`.
    Аддон mitmproxy использует `INTERNAL_TOKEN` для внутренних запросов.
-2. **CORS** — задайте `CORS_ORIGINS` с адресом вашего UI (по умолчанию `http://localhost:8888`).
-3. **Прокси привязан к localhost** — по умолчанию порт прокси `8887` слушает только
-   `127.0.0.1` и недоступен из сети.
-4. **Retention логов** — при `MAX_LOGS=50000` (по умолчанию) старые записи
+3. **CORS** — задайте `CORS_ORIGINS` с адресом вашего UI (по умолчанию `http://localhost:8888`).
+4. **Прокси привязан к localhost + защита от открытого прокси** — по умолчанию
+   порт прокси `8887` слушает только `127.0.0.1` и недоступен из сети.
+   Дополнительно прокси блокирует клиентов с публичными (глобальными)
+   IP-адресами (`MITM_BLOCK_GLOBAL=true`, опция mitmproxy `block_global`).
+   Честное ограничение: блокируются только публичные адреса — клиенты из
+   частных диапазонов (ваша локальная сеть) не блокируются даже с флагом по
+   умолчанию (см. [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение)).
+   Не перепривязывайте порт на `0.0.0.0` «для мобильного тестирования» без
+   прочтения [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение) —
+   это создаёт неаутентифицированный прокси в вашей сети.
+5. **Retention логов** — при `MAX_LOGS=50000` (по умолчанию) старые записи
    удаляются при старте, предотвращая бесконечный рост базы.
-5. **HTTP-заголовки безопасности** — все ответы включают `X-Content-Type-Options`,
+6. **HTTP-заголовки безопасности** — все ответы включают `X-Content-Type-Options`,
    `X-Frame-Options`, `Referrer-Policy`.
-6. **Эндпоинт здоровья** — `GET /api/health` возвращает `{"status": "ok"}`
+7. **Эндпоинт здоровья** — `GET /api/health` возвращает `{"status": "ok"}`
    (используется Docker healthcheck, не требует авторизации).
 
 ---
@@ -826,6 +993,7 @@ make browser       # запустить Chrome через прокси (ОСНО
 make logs          # логи контейнеров (follow)
 make db-shell      # подключиться к PostgreSQL
 make cert          # показать информацию о CA-сертификате
+make ca-cert       # скопировать CA-сертификат из контейнера на хост (не коммитить!)
 make test          # запустить тесты (pytest)
 make lint          # проверить код (ruff check + mypy)
 make format        # отформатировать код (ruff format)
@@ -842,9 +1010,18 @@ make typecheck     # проверка типов (mypy)
 
 ### Тесты
 
+Запуск защищён от случайного наведения на боевую базу: обязателен `TESTING=1`
+и база с суффиксом `_test` (по умолчанию `app_test`, создаётся набором
+автоматически; нужен запущенный композный PostgreSQL):
+
 ```bash
-make test          # или: cd backend && python -m pytest tests/ -v
+TESTING=1 DATABASE_URL=postgresql://app:app_secret@localhost:5432/app_test pytest
+# или:
+TESTING=1 DATABASE_URL=postgresql://app:app_secret@localhost:5432/app_test make test
 ```
+
+Если PostgreSQL опубликован на нестандартном порте (`PG_PORT`), укажите его в
+`DATABASE_URL`. Подробности защиты — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Тестовые файлы: `backend/tests/test_api.py`, `test_phase0.py`, `test_phase1.py`,
 `test_addon.py`, `test_integration.py`.
@@ -882,7 +1059,7 @@ backend/
     test_addon.py               # unit-тесты аддона (правила, пути, кэш)
     test_integration.py         # интеграционные тесты (full flow)
   static/
-    index.html                  # UI (Tailwind CDN)
+    index.html                  # UI (локальные ресурсы, работает офлайн)
     app.js                      # ES module: точка входа (~250 строк)
     modules/
       api.js                    # fetch-обёртка с auth
@@ -894,6 +1071,7 @@ backend/
       utils.js                  # утилиты: DOM, JSON, подсветка
       i18n.js                   # локализация RU/EN
     i18n.js                     # (legacy, оставлен для совместимости)
+    vendor/                     # локальные версии фронтенд-библиотек (офлайн, без CDN)
 mitmproxy/
   Dockerfile
   requirements.txt

@@ -25,11 +25,19 @@ class TestAuthMiddleware:
         assert resp.status_code == 200
 
     async def test_config_endpoint_no_auth(self, client):
-        """/api/config доступен без аутентификации."""
+        """/api/config доступен без аутентификации, когда токен не задан.
+
+        Возвращается пустая строка, а не токен (безопасные дефолты).
+        """
         resp = await client.get("/api/config")
         assert resp.status_code == 200
-        data = resp.json()
-        assert "apiToken" in data
+        assert resp.json() == {"apiToken": ""}
+
+    async def test_index_no_token_embedded_when_not_set(self, client):
+        """Без API_TOKEN в index.html ничего не встраивается."""
+        resp = await client.get("/")
+        assert resp.status_code == 200
+        assert "__API_TOKEN__" not in resp.text
 
     async def test_help_endpoint_no_auth(self, client):
         """/api/help/* доступен без аутентификации."""
@@ -104,10 +112,40 @@ class TestAuthMiddlewareWithToken:
         )
         assert resp.status_code == 200
 
-    async def test_config_exempt_from_auth(self, auth_client):
-        """/api/config не требует аутентификации даже при включённом auth."""
+    async def test_config_requires_auth_when_token_set(self, auth_client):
+        """При включённом auth /api/config без токена → 401, токен не утекает."""
         resp = await auth_client.get("/api/config")
+        assert resp.status_code == 401
+        # В ответе 401 токена быть не должно.
+        assert "apiToken" not in resp.json()
+
+    async def test_config_wrong_token_no_leak(self, auth_client):
+        """Неверный токен не даёт доступа к /api/config."""
+        resp = await auth_client.get(
+            "/api/config",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert resp.status_code == 401
+        assert "apiToken" not in resp.json()
+
+    async def test_config_returns_token_when_authenticated(self, auth_client):
+        """Аутентифицированный запрос получает токен (контракт сохранён)."""
+        resp = await auth_client.get(
+            "/api/config",
+            headers={"Authorization": "Bearer test-secret-token"},
+        )
         assert resp.status_code == 200
+        assert resp.json() == {"apiToken": "test-secret-token"}
+
+    async def test_index_embeds_token_for_ui(self, auth_client):
+        """index.html продолжает встраивать токен для фронтенда (тот же origin).
+
+        Это единственный путь получения токена интерфейсом — он должен
+        работать и при включённой аутентификации.
+        """
+        resp = await auth_client.get("/")
+        assert resp.status_code == 200
+        assert 'window.__API_TOKEN__="test-secret-token"' in resp.text
 
     async def test_static_root_exempt_from_auth(self, auth_client):
         """Корневой путь / не требует аутентификации."""
@@ -132,7 +170,8 @@ class TestSecurityHeaders:
     async def test_referrer_policy(self, client):
         """Referrer-Policy: strict-origin-when-cross-origin на всех ответах."""
         resp = await client.get("/api/rules")
-        assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+        assert resp.headers.get(
+            "Referrer-Policy") == "strict-origin-when-cross-origin"
 
     async def test_no_cache_on_root(self, client):
         """Корневой путь имеет no-cache заголовки."""

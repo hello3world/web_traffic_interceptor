@@ -44,6 +44,13 @@ const I18N = {
     "conn.noRules": "нет правил · задайте «URL содержит»",
     "conn.createTarget": "↗ Создать цель",
 
+    "demo.badge": "демо",
+    "demo.bannerTitle": "Почему здесь пусто?",
+    "demo.bannerText": "Перехватывается только трафик настроенных целей. Создайте демо-цель одним кликом и отправьте демо-запрос через прокси — он появится в логе уже изменённым.",
+    "demo.bannerCmd": "После создания выполните в терминале:",
+    "demo.createBtn": "🚀 Создать демо-цель",
+    "demo.created": "Демо-цель создана! Отправьте демо-запрос через прокси — он появится в логе изменённым.",
+
     "rules.target": "Цель:",
     "rules.pullTemplate": "Применить шаблон:",
     "rules.savedTemplateOpt": "сохранённый шаблон",
@@ -322,6 +329,13 @@ const I18N = {
     "conn.close": "connection closed",
     "conn.noRules": "no rules · set “URL contains”",
     "conn.createTarget": "↗ Create target",
+
+    "demo.badge": "demo",
+    "demo.bannerTitle": "Why is it empty here?",
+    "demo.bannerText": "Only traffic of configured targets is intercepted. Create a demo target with one click and send the demo request through the proxy — it will appear in the log, already modified.",
+    "demo.bannerCmd": "Once created, run in a terminal:",
+    "demo.createBtn": "🚀 Create demo target",
+    "demo.created": "Demo target created! Send the demo request through the proxy — it will appear in the log, modified.",
 
     "rules.target": "Target:",
     "rules.pullTemplate": "Apply template:",
