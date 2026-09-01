@@ -1,12 +1,12 @@
 """
 Тесты Phase 0: аутентификация (S-001), security-заголовки (S-010),
 retention логов (F-003), CORS (S-003).
+
+Retention и composite index проверяются на реальном PostgreSQL-пуле проекта
+(app.database.get_db): БД готовит autouse-фикстура fresh_db (init_db +
+очистка таблиц между тестами).
 """
 
-import pathlib
-import tempfile
-
-import aiosqlite
 import pytest
 import pytest_asyncio
 
@@ -25,11 +25,19 @@ class TestAuthMiddleware:
         assert resp.status_code == 200
 
     async def test_config_endpoint_no_auth(self, client):
-        """/api/config доступен без аутентификации."""
+        """/api/config доступен без аутентификации, когда токен не задан.
+
+        Возвращается пустая строка, а не токен (безопасные дефолты).
+        """
         resp = await client.get("/api/config")
         assert resp.status_code == 200
-        data = resp.json()
-        assert "apiToken" in data
+        assert resp.json() == {"apiToken": ""}
+
+    async def test_index_no_token_embedded_when_not_set(self, client):
+        """Без API_TOKEN в index.html ничего не встраивается."""
+        resp = await client.get("/")
+        assert resp.status_code == 200
+        assert "__API_TOKEN__" not in resp.text
 
     async def test_help_endpoint_no_auth(self, client):
         """/api/help/* доступен без аутентификации."""
@@ -104,10 +112,40 @@ class TestAuthMiddlewareWithToken:
         )
         assert resp.status_code == 200
 
-    async def test_config_exempt_from_auth(self, auth_client):
-        """/api/config не требует аутентификации даже при включённом auth."""
+    async def test_config_requires_auth_when_token_set(self, auth_client):
+        """При включённом auth /api/config без токена → 401, токен не утекает."""
         resp = await auth_client.get("/api/config")
+        assert resp.status_code == 401
+        # В ответе 401 токена быть не должно.
+        assert "apiToken" not in resp.json()
+
+    async def test_config_wrong_token_no_leak(self, auth_client):
+        """Неверный токен не даёт доступа к /api/config."""
+        resp = await auth_client.get(
+            "/api/config",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert resp.status_code == 401
+        assert "apiToken" not in resp.json()
+
+    async def test_config_returns_token_when_authenticated(self, auth_client):
+        """Аутентифицированный запрос получает токен (контракт сохранён)."""
+        resp = await auth_client.get(
+            "/api/config",
+            headers={"Authorization": "Bearer test-secret-token"},
+        )
         assert resp.status_code == 200
+        assert resp.json() == {"apiToken": "test-secret-token"}
+
+    async def test_index_embeds_token_for_ui(self, auth_client):
+        """index.html продолжает встраивать токен для фронтенда (тот же origin).
+
+        Это единственный путь получения токена интерфейсом — он должен
+        работать и при включённой аутентификации.
+        """
+        resp = await auth_client.get("/")
+        assert resp.status_code == 200
+        assert 'window.__API_TOKEN__="test-secret-token"' in resp.text
 
     async def test_static_root_exempt_from_auth(self, auth_client):
         """Корневой путь / не требует аутентификации."""
@@ -132,8 +170,7 @@ class TestSecurityHeaders:
     async def test_referrer_policy(self, client):
         """Referrer-Policy: strict-origin-when-cross-origin на всех ответах."""
         resp = await client.get("/api/rules")
-        assert resp.headers.get(
-            "Referrer-Policy") == "strict-origin-when-cross-origin"
+        assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
 
     async def test_no_cache_on_root(self, client):
         """Корневой путь имеет no-cache заголовки."""
@@ -159,131 +196,87 @@ class TestCORS:
 
 
 # --------------------------------------------------------------------------
-# Log retention tests (F-003)
+# Log retention tests (F-003) — PostgreSQL
 # --------------------------------------------------------------------------
 class TestLogRetention:
+    """Retention логов на реальном PostgreSQL-пуле проекта."""
+
+    async def _insert_logs(self, conn, count: int) -> list[int]:
+        """Вставить count логов и вернуть их id по возрастанию."""
+        rows = await conn.fetch(
+            "INSERT INTO logs (socket, url) "
+            "SELECT 'sock_' || i, '/url/' || i "
+            "FROM generate_series(1, $1) AS i "
+            "RETURNING id",
+            count,
+        )
+        return sorted(row["id"] for row in rows)
+
     async def test_enforce_log_retention_removes_old_entries(self):
         """_enforce_log_retention удаляет записи сверх лимита."""
-        tmp = tempfile.mkdtemp(prefix="wti_retention_")
-        db_path = str(pathlib.Path(tmp) / "retention_test.db")
-
-        # Создаём БД с 100 логами.
-        conn = await aiosqlite.connect(db_path)
-        await conn.execute(
-            "CREATE TABLE logs ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "ts TEXT DEFAULT (datetime('now')),"
-            "socket TEXT, url TEXT, changed INTEGER DEFAULT 0,"
-            "before_json TEXT, after_json TEXT,"
-            "event TEXT DEFAULT 'message', kind TEXT DEFAULT 'ws')"
-        )
-        for i in range(100):
-            await conn.execute(
-                "INSERT INTO logs (socket, url) VALUES (?, ?)",
-                (f"sock_{i}", f"/url/{i}"),
-            )
-        await conn.commit()
-
-        # Импортируем функцию и вызываем с низким лимитом.
-        # Временно подменяем MAX_LOGS.
         import app.database as db_mod
         from app.database import _enforce_log_retention
 
-        original_max = db_mod.MAX_LOGS
-        db_mod.MAX_LOGS = 50
-        try:
-            await _enforce_log_retention(conn)
-        finally:
-            db_mod.MAX_LOGS = original_max
+        pool = await db_mod.get_db()
+        async with pool.acquire() as conn:
+            ids = await self._insert_logs(conn, 100)
 
-        cur = await conn.execute("SELECT COUNT(*) FROM logs")
-        count = (await cur.fetchone())[0]
-        assert count == 50
+            # Временно подменяем MAX_LOGS.
+            original_max = db_mod.MAX_LOGS
+            db_mod.MAX_LOGS = 50
+            try:
+                await _enforce_log_retention(conn)
+            finally:
+                db_mod.MAX_LOGS = original_max
 
-        # Проверяем, что остались самые свежие (последние 50).
-        cur = await conn.execute("SELECT MIN(id) FROM logs")
-        min_id = (await cur.fetchone())[0]
-        assert min_id == 51  # первые 50 удалены
+            count = await conn.fetchval("SELECT COUNT(*) FROM logs")
+            assert count == 50
 
-        await conn.close()
+            # Проверяем, что остались самые свежие: первые 50 id удалены.
+            min_id = await conn.fetchval("SELECT MIN(id) FROM logs")
+            assert min_id == ids[50]
 
     async def test_enforce_log_retention_noop_when_under_limit(self):
         """_enforce_log_retention не удаляет записи, если их меньше лимита."""
-        tmp = tempfile.mkdtemp(prefix="wti_retention_")
-        db_path = str(pathlib.Path(tmp) / "retention_test2.db")
-
-        conn = await aiosqlite.connect(db_path)
-        await conn.execute(
-            "CREATE TABLE logs ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "ts TEXT DEFAULT (datetime('now')),"
-            "socket TEXT, url TEXT, changed INTEGER DEFAULT 0,"
-            "before_json TEXT, after_json TEXT,"
-            "event TEXT DEFAULT 'message', kind TEXT DEFAULT 'ws')"
-        )
-        for i in range(10):
-            await conn.execute(
-                "INSERT INTO logs (socket) VALUES (?)",
-                (f"sock_{i}",),
-            )
-        await conn.commit()
-
         import app.database as db_mod
         from app.database import _enforce_log_retention
 
-        original_max = db_mod.MAX_LOGS
-        db_mod.MAX_LOGS = 50
-        try:
-            await _enforce_log_retention(conn)
-        finally:
-            db_mod.MAX_LOGS = original_max
+        pool = await db_mod.get_db()
+        async with pool.acquire() as conn:
+            await self._insert_logs(conn, 10)
 
-        cur = await conn.execute("SELECT COUNT(*) FROM logs")
-        count = (await cur.fetchone())[0]
-        assert count == 10  # ничего не удалено
+            original_max = db_mod.MAX_LOGS
+            db_mod.MAX_LOGS = 50
+            try:
+                await _enforce_log_retention(conn)
+            finally:
+                db_mod.MAX_LOGS = original_max
 
-        await conn.close()
+            count = await conn.fetchval("SELECT COUNT(*) FROM logs")
+            assert count == 10  # ничего не удалено
 
     async def test_enforce_log_retention_noop_when_zero(self):
         """MAX_LOGS=0 отключает retention."""
-        tmp = tempfile.mkdtemp(prefix="wti_retention_")
-        db_path = str(pathlib.Path(tmp) / "retention_test3.db")
-
-        conn = await aiosqlite.connect(db_path)
-        await conn.execute(
-            "CREATE TABLE logs ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "ts TEXT DEFAULT (datetime('now')),"
-            "socket TEXT, url TEXT, changed INTEGER DEFAULT 0,"
-            "before_json TEXT, after_json TEXT,"
-            "event TEXT DEFAULT 'message', kind TEXT DEFAULT 'ws')"
-        )
-        for i in range(100):
-            await conn.execute(
-                "INSERT INTO logs (socket) VALUES (?)",
-                (f"s_{i}",),
-            )
-        await conn.commit()
-
         import app.database as db_mod
         from app.database import _enforce_log_retention
 
-        original_max = db_mod.MAX_LOGS
-        db_mod.MAX_LOGS = 0
-        try:
-            await _enforce_log_retention(conn)
-        finally:
-            db_mod.MAX_LOGS = original_max
+        pool = await db_mod.get_db()
+        async with pool.acquire() as conn:
+            await self._insert_logs(conn, 100)
 
-        cur = await conn.execute("SELECT COUNT(*) FROM logs")
-        count = (await cur.fetchone())[0]
-        assert count == 100  # ничего не удалено
+            original_max = db_mod.MAX_LOGS
+            db_mod.MAX_LOGS = 0
+            try:
+                await _enforce_log_retention(conn)
+            finally:
+                db_mod.MAX_LOGS = original_max
 
-        await conn.close()
+            count = await conn.fetchval("SELECT COUNT(*) FROM logs")
+            assert count == 100  # ничего не удалено
 
 
 # --------------------------------------------------------------------------
-# Composite index test (PERF-E)
+# Composite index test (PERF-E) — PostgreSQL
 # --------------------------------------------------------------------------
 class TestCompositeIndex:
     async def test_composite_index_created(self):
@@ -292,8 +285,12 @@ class TestCompositeIndex:
 
         await init_db()
         conn = await get_db()
-        cur = await conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_logs_socket_kind_ts'"
+        row = await conn.fetchrow(
+            "SELECT indexdef FROM pg_indexes "
+            "WHERE tablename = 'logs' AND indexname = 'idx_logs_socket_kind_ts'"
         )
-        row = await cur.fetchone()
         assert row is not None, "Composite index idx_logs_socket_kind_ts should exist"
+        # Индекс составной: покрывает socket, kind, ts.
+        assert "socket" in row["indexdef"]
+        assert "kind" in row["indexdef"]
+        assert "ts" in row["indexdef"]

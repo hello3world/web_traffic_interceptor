@@ -18,8 +18,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import database
-from .routers import internal, logs, messages, rules, settings
+from . import database, demo
+from .routers import demo as demo_router
+from .routers import internal, logs, messages, rules, scenarios, settings
 from .ws import ConnectionManager, manager  # noqa: F401 — backward-compat re-export
 
 logger = logging.getLogger(__name__)
@@ -36,12 +37,20 @@ CORS_ORIGINS = [
     for o in os.environ.get("CORS_ORIGINS", "http://localhost:8888").split(",")
     if o.strip()
 ]
+# Демо-режим первого запуска (TASK-009): DEMO=1 сидит демо-цель + правило.
+DEMO_MODE = os.environ.get("DEMO", "").strip().lower() in {"1", "true", "yes", "on"}
 
-# Пути, не требующие аутентификации: healthcheck, конфиг для UI, статика, WS.
+# Пути, не требующие аутентификации: healthcheck, справка, статика, WS.
+# Примечание: /api/config намеренно НЕ входит в список — при заданном
+# API_TOKEN он отдаёт токен только аутентифицированным клиентам (безопасные
+# дефолты).
+# /api/demo/payload — статический демо-эндпоинт (TASK-009): демо-запрос идёт
+# через прокси без токена; данных не раскрывает и ничего не изменяет.
+# Создание демо-цели (/api/demo/target) подчиняется общей аутентификации.
 _AUTH_EXEMPT_PREFIXES = (
     "/api/health",
-    "/api/config",
     "/api/help",
+    "/api/demo/payload",
     "/static",
     "/ws",
     "/favicon.ico",
@@ -51,11 +60,17 @@ _AUTH_EXEMPT_PREFIXES = (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await database.init_db()
+    if DEMO_MODE:
+        # Демо-режим первого запуска (TASK-009): идемпотентный сид.
+        result = await demo.ensure_demo_seed(await database.get_db())
+        logger.info(
+            "DEMO mode: demo target %s",
+            "created" if result["created"] else "already exists",
+        )
     if API_TOKEN:
         logger.info("API authentication enabled")
     else:
-        logger.warning(
-            "API_TOKEN is not set — API is open (no authentication)")
+        logger.warning("API_TOKEN is not set — API is open (no authentication)")
     yield
     await database.close_db()
 
@@ -79,7 +94,7 @@ app.add_middleware(
 # --------------------------------------------------------------------------
 @app.middleware("http")
 async def auth_middleware(request, call_next):
-    """Bearer-token auth. Пропускаем статику, WS, /api/config и /api/help.
+    """Bearer-token auth. Пропускаем статику, WS и /api/help.
 
     API_TOKEN — для UI-клиентов (все /api/* кроме /api/internal/*).
     INTERNAL_TOKEN — для аддона mitmproxy (/api/internal/*).
@@ -105,8 +120,7 @@ async def auth_middleware(request, call_next):
 
     # Проверяем Authorization header.
     auth_header = request.headers.get("Authorization", "")
-    token = auth_header.removeprefix(
-        "Bearer ") if auth_header.startswith("Bearer ") else ""
+    token = auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else ""
     if token != required_token:
         return JSONResponse(
             {"detail": "unauthorized"},
@@ -149,8 +163,7 @@ async def error_handling_middleware(request: Request, call_next):
     try:
         return await call_next(request)
     except Exception:
-        logger.exception("Unhandled exception on %s %s",
-                         request.method, request.url.path)
+        logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
         return JSONResponse(
             {"detail": "internal server error"},
             status_code=500,
@@ -164,7 +177,9 @@ app.include_router(rules.router)
 app.include_router(settings.router)
 app.include_router(logs.router)
 app.include_router(messages.router)
+app.include_router(scenarios.router)
 app.include_router(internal.router)
+app.include_router(demo_router.router)
 
 
 # --------------------------------------------------------------------------
@@ -177,11 +192,20 @@ async def health():
 
 
 # --------------------------------------------------------------------------
-# Config endpoint — отдаёт токен для UI (без auth)
+# Config endpoint — конфигурация для frontend
 # --------------------------------------------------------------------------
 @app.get("/api/config")
 async def api_config():
-    """Отдаёт конфигурацию для frontend. НЕ требует аутентификации."""
+    """Отдаёт конфигурацию для frontend.
+
+    Безопасные дефолты: когда API_TOKEN задан, эндпоинт защищён общим
+    auth_middleware — без верного Bearer-токена вернётся 401, реальный
+    токен никогда не отдаётся неаутентифицированно. Когда токен не задан —
+    возвращается пустая строка.
+
+    Фронтенд токен отсюда не читает: он получает его из инлайнового скрипта
+    в index.html на том же origin (см. index() ниже).
+    """
     return {"apiToken": API_TOKEN}
 
 
@@ -206,7 +230,11 @@ async def ws_logs(ws: WebSocket):
 # --------------------------------------------------------------------------
 @app.get("/")
 async def index():
-    """Отдаёт index.html, внедряя токен API для frontend (S-001)."""
+    """Отдаёт index.html, внедряя токен API для frontend (S-001).
+
+    Токен встраивается в HTML, отдаваемый с того же origin, — допустимый
+    путь передачи для однопользовательского инструмента.
+    """
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     if API_TOKEN:
         # Внедряем токен сразу после <head>.

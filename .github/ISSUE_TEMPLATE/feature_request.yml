@@ -1,0 +1,34 @@
+name: Предложение новой функциональности
+description: Идея по улучшению или новой возможности инструмента
+title: "[ПРЕДЛОЖЕНИЕ]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за идею! Опишите, пожалуйста, проблему и предлагаемое решение.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Проблема
+      description: Какую проблему при работе с инструментом решает предложение?
+      placeholder: "Пример: при отладке приходится вручную..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как, по-вашему, это должно работать?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Рассмотренные альтернативы
+      description: Какие обходные пути или другие решения вы рассматривали?
+    validations:
+      required: false

@@ -429,7 +429,10 @@ function ruleRow(rule, overridden) {
   return wrap;
 }
 
-function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
+// onDraftSubmit (опционально, TASK-08/PR-01): черновой режим — submit вызывает
+// только callback потребителя, без запросов к /api/rules и loadRules().
+// Без параметра поведение формы 1-в-1 прежнее.
+export function ruleForm(socket, kind = "ws", editRule = null, onCancel = null, onDraftSubmit = null) {
   const isEdit = !!editRule;
   const form = el("form", isEdit ? "space-y-2" : "space-y-2 pt-3 mt-2 border-t border-edge");
   form.innerHTML = `
@@ -569,6 +572,12 @@ function ruleForm(socket, kind = "ws", editRule = null, onCancel = null) {
         match_value: ruleType === "replace_value" ? match : null,
         new_value: newVal, value_type: fd.get("value_type") || "string", direction, enabled: keepEnabled,
       };
+    }
+    if (onDraftSubmit) {
+      // Черновой режим (редактор сценария, UX §5.5): правило уходит только в
+      // локальный черновик потребителя — никаких обращений к API.
+      onDraftSubmit(payload);
+      return;
     }
     submitBtn.disabled = true;
     try {

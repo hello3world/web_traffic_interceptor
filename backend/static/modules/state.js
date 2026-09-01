@@ -12,6 +12,7 @@ export const state = {
   filters: { socket: "", changedOnly: false, search: "", kind: "" },
   ruleSocket: "",    // выбранная цель во вкладке «Правила»
   rulesData: [],
+  scenarios: [],     // список сценариев (вкладка «Сценарии»)
   settingsMap: {},
   messagesData: [],
   targets: [],       // список целей (объекты settings)
@@ -41,11 +42,13 @@ export function setTab(name) {
     b.classList.toggle("text-slate-400", !active);
   });
   $("#tab-traffic").classList.toggle("hidden", name !== "traffic");
+  $("#tab-scenarios").classList.toggle("hidden", name !== "scenarios");
   $("#tab-targets").classList.toggle("hidden", name !== "targets");
   $("#tab-rules").classList.toggle("hidden", name !== "rules");
   $("#tab-templates").classList.toggle("hidden", name !== "templates");
   $("#tab-help").classList.toggle("hidden", name !== "help");
   if (name === "traffic" && _tabCallbacks.traffic) _tabCallbacks.traffic();
+  if (name === "scenarios" && _tabCallbacks.scenarios) _tabCallbacks.scenarios();
   if (name === "targets" && _tabCallbacks.targets) _tabCallbacks.targets();
   if (name === "rules" && _tabCallbacks.rules) _tabCallbacks.rules();
   if (name === "templates" && _tabCallbacks.templates) _tabCallbacks.templates();

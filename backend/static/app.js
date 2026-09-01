@@ -8,6 +8,7 @@ import {
   editor, ruleEditor, renderFieldsInto, syncTplHighlight, setTplEditorValue,
 } from "./modules/utils.js";
 import { renderTrafficRail, renderLogs, loadInitialLogs, connectWS, relativeTime } from "./modules/traffic.js";
+import { loadScenariosView, openScenarioEditor } from "./modules/scenarios.js";
 import { loadRules, renderRulesForSocket, loadRuleMessage, ruleMsgGenerate, ruleMsgBody, createBodyRule } from "./modules/rules.js";
 import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow } from "./modules/targets.js";
 import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount } from "./modules/templates.js";
@@ -25,6 +26,8 @@ Object.assign(window, {
   renderTrafficRail,
   renderLogs,
   relativeTime,
+  // Scenarios
+  loadScenariosView,
   // Rules
   loadRules,
   renderRulesForSocket,
@@ -66,6 +69,7 @@ function init() {
   // Register tab render callbacks (avoids circular imports).
   registerTabCallbacks({
     traffic: renderTrafficRail,
+    scenarios: loadScenariosView,
     targets: loadTargetsView,
     rules: loadRules,
     templates: loadMessages,
@@ -84,6 +88,7 @@ function init() {
     renderLogs();
     const active = localStorage.getItem("wti_tab") || "traffic";
     if (active === "traffic") renderTrafficRail();
+    if (active === "scenarios") loadScenariosView();
     if (active === "targets") loadTargetsView();
     if (active === "rules") loadRules();
     if (active === "templates") loadMessages();
@@ -115,6 +120,9 @@ function init() {
       toast(e.message, "err");
     }
   });
+
+  // Вкладка «Сценарии»: «+ Новый сценарий» (модал-редактор — TASK-08).
+  $("#btnNewScenario").addEventListener("click", () => openScenarioEditor(null));
 
   // Вкладка «Сообщения»
   $("#msgNew").addEventListener("click", msgNew);

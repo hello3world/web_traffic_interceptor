@@ -3,7 +3,7 @@
 import { state } from "./state.js";
 import { api } from "./api.js";
 import { t } from "./i18n.js";
-import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, skeletonRows } from "./utils.js";
+import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget, skeletonRows } from "./utils.js";
 
 // ---------------------------------------------------------------------------
 // Загрузка целей (settings) и заполнение выпадающих списков
@@ -58,6 +58,7 @@ export function targetRow(setting, rules) {
     </td>
     <td class="px-3 py-2.5 align-top">
       <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
+      ${isDemoTarget(socket) ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-medium ${DEMO_BADGE} align-middle ml-1">${esc(t("demo.badge"))}</span>` : ""}
       ${!isEnabled ? `<div class="text-[10px] text-amber-300/80 mt-1">${esc(t("rules.subOffTag"))}</div>` : ""}
     </td>
     <td class="px-3 py-2.5 align-top">

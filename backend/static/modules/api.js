@@ -10,7 +10,9 @@ export async function api(path, options = {}) {
   const res = await fetch(path, { headers: hdrs, ...rest });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(detail || res.statusText);
+    const err = new Error(detail || res.statusText);
+    err.status = res.status; // HTTP-статус для особых случаев (напр. 404, UX §6.1.6)
+    throw err;
   }
   return res.status === 204 ? null : res.json();
 }

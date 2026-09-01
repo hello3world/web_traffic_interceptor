@@ -1,0 +1,98 @@
+name: Отчёт об ошибке
+description: Сообщение о дефекте WebTraffic Interceptor (интерфейс, АПИ, прокси, композ)
+title: "[БАГ]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что нашли время сообщить об ошибке! Заполните, пожалуйста, все
+        обязательные поля — без окружения и шагов воспроизведения баг почти
+        невозможно воспроизвести.
+
+        ⚠️ Перед отправкой удалите из логов и конфигурации чувствительные данные:
+        токены (`API_TOKEN`, `INTERNAL_TOKEN`), куки, пароли, содержимое
+        перехваченного трафика.
+
+  - type: input
+    id: os
+    attributes:
+      label: Операционная система
+      description: ОС хоста и версия (например, «macOS 14.5», «Ubuntu 24.04», «Windows 11»)
+      placeholder: macOS 14.5
+    validations:
+      required: true
+
+  - type: input
+    id: docker-version
+    attributes:
+      label: Версия Docker
+      description: "Вывод: docker --version и при необходимости docker compose version"
+      placeholder: "Docker version 26.1.4, compose v2.27.1"
+    validations:
+      required: true
+
+  - type: textarea
+    id: config-diff
+    attributes:
+      label: Изменения конфигурации (дифф композа / .env)
+      description: >
+        Если вы меняли что-то относительно дефолтов — приложите дифф
+        (переменные окружения, правки docker-compose.yml, аргументы запуска).
+        Если изменений нет, напишите «нет». Токены не прикладывайте!
+      render: diff
+      placeholder: |
+        UI_PORT=9000
+        PROXY_PORT=9090
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      description: Точная последовательность команд и действий, приводящая к ошибке
+      placeholder: |
+        1. docker compose up -d --build
+        2. ./launch-chrome.sh https://example.com
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое поведение
+      description: Что должно было произойти?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Фактическое поведение
+      description: Что произошло на самом деле?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи
+      description: >
+        Логи контейнеров (например, `docker compose logs --tail=100 backend mitmproxy`)
+        и/или консоль браузера. ОБЯЗАТЕЛЬНО очистите от чувствительных данных
+        (токены, куки, тела перехваченных запросов).
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Подтверждения
+      options:
+        - label: Я удалил(а) чувствительные данные из приложенных логов и конфигурации
+          required: true
+        - label: Я проверил(а), что проблема воспроизводится на актуальном состоянии ветки (см. CONTRIBUTING.md)
+          required: false

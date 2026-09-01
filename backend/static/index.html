@@ -9,7 +9,7 @@
   <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/favicon-180.png" />
   <link rel="shortcut icon" href="/static/favicon.png" />
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/static/vendor/tailwind.js"></script>
   <script>
     tailwind.config = {
       darkMode: "class",
@@ -122,6 +122,7 @@
       </div>
       <nav class="flex gap-1 ml-4">
         <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic">Трафик</button>
+        <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios">Сценарии</button>
         <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets">Цели</button>
         <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules">Правила</button>
         <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates">Шаблоны</button>
@@ -177,6 +178,15 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- ======================= СЦЕНАРИИ ======================= -->
+    <section id="tab-scenarios" class="hidden">
+      <div class="flex items-center gap-3 mb-4">
+        <button id="btnNewScenario" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="scen.new">+ Новый сценарий</button>
+      </div>
+      <div id="scenBannerWrap"></div>
+      <div id="scenariosPanel"></div>
     </section>
 
     <!-- ======================= ЦЕЛИ ======================= -->
@@ -352,6 +362,6 @@
   </div>
 
   <!-- i18n now loaded via ES module (modules/i18n.js) -->
-  <script type="module" src="/static/app.js?v=8"></script>
+  <script type="module" src="/static/app.js?v=10"></script>
 </body>
 </html>

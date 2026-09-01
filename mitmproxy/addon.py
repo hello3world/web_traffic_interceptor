@@ -6,7 +6,11 @@ mitmproxy addon: перехват WebSocket-кадров (сервер -> кли
   - не зашиты в код, а тянутся из backend (GET /api/internal/rules),
     кэшируются с коротким TTL и обновляются на лету;
   - каждый перехват отправляется в backend (POST /api/internal/logs),
-    откуда попадает в SQLite и live-стрим браузера.
+    откуда попадает в live-стрим браузера.
+
+Матчинг и применение правил вынесены в пакет engine/ (арх. §7): аддон
+остаётся тонким — хуки, TTL-кэш и I/O. Определения функций применения
+живут в движке; здесь сохранены реэкспорты для совместимости (арх. §7.2).
 
 Сетевые вызовы к backend сделаны на стандартной библиотеке (urllib), чтобы
 аддон работал с любой установкой mitmproxy — в том числе с бинарной сборкой,
@@ -25,11 +29,20 @@ import asyncio
 import json
 import logging
 import os
-import re
 import time
 import urllib.request
 
 from mitmproxy import http
+
+# Реэкспорты перенесённых функций движка (арх. §7.2): существующие тесты
+# обращаются к addon._parse_path / addon._set_by_path / addon.apply_rules /
+# addon.apply_paths. Определения живут в engine/, здесь только совместимость.
+from engine.matcher import detect_socket
+from engine.rules import apply_direction
+from engine.transformations import apply_paths as apply_paths  # noqa: F401
+from engine.transformations import apply_rules as apply_rules  # noqa: F401
+from engine.transformations import parse_path as _parse_path  # noqa: F401
+from engine.transformations import set_by_path as _set_by_path  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -61,130 +74,9 @@ def _http_post_json(url: str, payload: dict, timeout: float = HTTP_TIMEOUT) -> N
     data = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     headers.update(_auth_headers())
-    req = urllib.request.Request(
-        url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         resp.read()
-
-
-def apply_rules(data, set_keys: dict, replace_values: dict) -> bool:
-    """
-    Рекурсивно применить правила «на месте». Возвращает True, если что-то
-    изменилось.
-    """
-    changed = False
-
-    if isinstance(data, dict):
-        for key, value in list(data.items()):
-            if key in set_keys and value != set_keys[key]:
-                data[key] = set_keys[key]
-                changed = True
-            elif not isinstance(value, (dict, list)) and value in replace_values:
-                new_value = replace_values[value]
-                if value != new_value:
-                    data[key] = new_value
-                    changed = True
-            elif isinstance(value, (dict, list)):
-                if apply_rules(value, set_keys, replace_values):
-                    changed = True
-
-    elif isinstance(data, list):
-        for i, item in enumerate(data):
-            if isinstance(item, (dict, list)):
-                if apply_rules(item, set_keys, replace_values):
-                    changed = True
-            elif item in replace_values and item != replace_values[item]:
-                data[i] = replace_values[item]
-                changed = True
-
-    return changed
-
-
-_PATH_PART = re.compile(r"([^.\[\]]+)|\[(\d+)\]")
-
-
-def _parse_path(path: str) -> list:
-    """
-    Разобрать JSON-путь в список токенов: строка для ключа, int для
-    индекса. Пример: "chains[0].tempChip" -> ["chains", 0, "tempChip"].
-    """
-    tokens: list = []
-    for m in _PATH_PART.finditer(path):
-        key, idx = m.group(1), m.group(2)
-        if idx is not None:
-            tokens.append(int(idx))
-        else:
-            tokens.append(key)
-    return tokens
-
-
-def _set_by_path(data, tokens: list, value) -> bool:
-    """Выставить значение по точному пути. Создаёт True, если изменил."""
-    if not tokens:
-        return False
-    cur = data
-    for t in tokens[:-1]:
-        if isinstance(t, int):
-            if isinstance(cur, list) and 0 <= t < len(cur):
-                cur = cur[t]
-            else:
-                return False
-        else:
-            if isinstance(cur, dict) and t in cur:
-                cur = cur[t]
-            else:
-                return False
-    last = tokens[-1]
-    if isinstance(last, int):
-        if isinstance(cur, list) and 0 <= last < len(cur) and cur[last] != value:
-            cur[last] = value
-            return True
-    else:
-        if isinstance(cur, dict) and last in cur and cur[last] != value:
-            cur[last] = value
-            return True
-    return False
-
-
-def apply_paths(data, set_paths: dict):
-    """Применить точечные подмены по пути. Возвращает (changed, changed_paths)."""
-    changed = False
-    changed_paths = []
-    for path, value in set_paths.items():
-        if _set_by_path(data, _parse_path(path), value):
-            changed = True
-            changed_paths.append(path)
-    return changed, changed_paths
-
-
-def apply_direction(data, dir_cfg: dict):
-    """Применить все виды правил из букета направления.
-
-    Возвращает кортеж (changed, data, changed_paths). Тело может быть заменено
-    целиком (правило set_body), поэтому возвращаем актуальную ссылку на данные —
-    вызывающая сторона сериализует именно её. changed_paths — список путей,
-    которые были изменены (для диагностики S4-1).
-    """
-    if not dir_cfg:
-        return False, data, []
-    # Полная подмена тела имеет наивысший приоритет: указанное пользователем
-    # тело становится ответом ЦЕЛИКОМ (можно добавить больше элементов
-    # массива, новые поля и т.п.). Остальные правила (set_keys/
-    # replace_values/set_paths) при этом НЕ применяются — иначе они затрут
-    # вставленные данные (напр. вернут исходное число элементов/значений).
-    body = dir_cfg.get("body")
-    if body is not None:
-        return (data != body), body, ["__body__"] if data != body else []
-    changed = False
-    changed_paths = []
-    if apply_rules(data, dir_cfg.get("set_keys", {}), dir_cfg.get("replace_values", {})):
-        changed = True
-    # точечные подмены по пути — после рекурсивных, чтобы иметь приоритет
-    paths_changed, paths = apply_paths(data, dir_cfg.get("set_paths", {}))
-    if paths_changed:
-        changed = True
-        changed_paths.extend(paths)
-    return changed, data, changed_paths
 
 
 class Interceptor:
@@ -194,7 +86,7 @@ class Interceptor:
         self._lock = asyncio.Lock()
 
     async def _get_rules(self) -> dict:
-        """Правила из backend с TTL-кэшом."""
+        """Правила из backend с TTL-кэшем."""
         now = time.monotonic()
         if self._rules_cache and (now - self._rules_ts) < RULES_TTL:
             return self._rules_cache
@@ -207,35 +99,16 @@ class Interceptor:
                 self._rules_cache = data
                 self._rules_ts = time.monotonic()
             except Exception as exc:  # backend недоступен — не рушим прокси
-                logger.warning(
-                    "Не удалось получить правила из backend: %s", exc)
+                logger.warning("Не удалось получить правила из backend: %s", exc)
             return self._rules_cache
 
     def _detect_socket(self, url: str, rules: dict, kind: str = "ws", method=None):
+        """Определить цель по URL среди целей заданного типа (ws/http).
+
+        Делегирование в engine.matcher.detect_socket (арх. §7.2): сортировка
+        по убыванию длины url_match, фильтр kind, метод для http.
         """
-        Определить цель по URL среди целей заданного типа (ws/http).
-        Более специфичные подстроки проверяются раньше (сортировка по
-        убыванию длины). Для http учитывается метод (NULL = любой).
-        """
-        candidates = [
-            (name, cfg.get("url_match", ""), cfg.get("method"))
-            for name, cfg in rules.items()
-            if cfg.get("enabled", True)
-            and cfg.get("url_match")
-            and (cfg.get("kind") or "ws") == kind
-        ]
-        candidates.sort(key=lambda x: len(x[1]), reverse=True)
-        for name, match, want_method in candidates:
-            if match not in url:
-                continue
-            if (
-                kind == "http"
-                and want_method
-                and (method is None or method.upper() != want_method.upper())
-            ):
-                continue
-            return name
-        return None
+        return detect_socket(url, rules, kind=kind, method=method)
 
     async def _push_log(
         self, socket, url, changed, before, after, event="message", kind="ws", changed_paths=None
@@ -298,12 +171,10 @@ class Interceptor:
 
         cfg = rules.get(socket, {})
         # WS: сервер→клиент — читаем букет response
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             message.text = after_text
             logger.info("[%s] изменено", socket)
         else:
@@ -320,14 +191,42 @@ class Interceptor:
     def _is_ws_handshake(flow: http.HTTPFlow) -> bool:
         return flow.request.headers.get("Upgrade", "").lower() == "websocket"
 
+    async def _log_unmatched_http(
+        self, message: http.Request | http.Response, url: str, event: str
+    ) -> None:
+        """
+        Залогировать тело HTTP-запроса/ответа, не совпавшее ни с одной целью.
+
+        Гейты те же, что и для распознанных целей: только текстовые тела,
+        парсящиеся как JSON (пустые пропускаем; бинарные, где .text кидает
+        ValueError, — тоже). Подмены правил не применяются: для
+        нераспознанного сокета правил нет. Так нераспознанный HTTP-трафик
+        становится видимым в UI — аналогично 🔌-событиям для WS-соединений.
+        """
+        try:
+            raw = message.text
+        except ValueError:
+            return  # бинарное тело, не декодируемое в текст
+        if not raw:
+            return
+        try:
+            json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return  # не JSON — пропускаем без лога
+        await self._push_log(UNKNOWN_SOCKET, url, False, raw, None, event=event, kind="http")
+
     async def request(self, flow: http.HTTPFlow):
         if self._is_ws_handshake(flow):
             return  # WebSocket-рукопожатие обрабатывается websocket_*
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
+            # HTTP-трафик, не совпавший с целями, не выбрасываем молча:
+            # логируем его как «не распознан» (как и нераспознанные
+            # WS-соединения), чтобы он был виден в UI. Правила к нему не
+            # применяются — для нераспознанного сокета их нет.
+            await self._log_unmatched_http(flow.request, url, event="request")
             return
         raw = flow.request.text
         if not raw:
@@ -338,12 +237,10 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("request", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("request", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.request.text = after_text
             logger.info("[%s] request изменён", socket)
         await self._push_log(
@@ -364,9 +261,10 @@ class Interceptor:
             return
         rules = await self._get_rules()
         url = flow.request.pretty_url
-        socket = self._detect_socket(
-            url, rules, kind="http", method=flow.request.method)
+        socket = self._detect_socket(url, rules, kind="http", method=flow.request.method)
         if socket is None:
+            # Нераспознанный ответ тоже виден в логах (см. request()).
+            await self._log_unmatched_http(flow.response, url, event="response")
             return
         raw = flow.response.text
         if not raw:
@@ -377,12 +275,10 @@ class Interceptor:
             return  # не JSON — пропускаем
 
         cfg = rules.get(socket, {})
-        changed, data, changed_paths = apply_direction(
-            data, cfg.get("response", {}))
+        changed, data, changed_paths = apply_direction(data, cfg.get("response", {}))
         after_text = None
         if changed:
-            after_text = json.dumps(
-                data, ensure_ascii=False, separators=(",", ":"))
+            after_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             flow.response.text = after_text
             logger.info("[%s] response изменён", socket)
         await self._push_log(

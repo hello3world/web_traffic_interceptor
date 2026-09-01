@@ -1,5 +1,147 @@
 # WebTraffic Interceptor
 
+<!-- TODO: добавить скриншот/гифку перед публикацией -->
+
+**Scenario-driven traffic modification for QA teams.** An open-source
+[mitmproxy](https://mitmproxy.org/) add-on with a web interface: intercept
+HTTP and WebSocket traffic between your browser (or any HTTP client) and the
+backend, and rewrite JSON payloads on the fly — through a UI, with
+declarative rules, no Python knowledge required.
+
+Force the rare states your backend never returns: an error payload, an empty
+list, an `offline` entity, a changed number in a WebSocket stream — and watch
+how your frontend reacts.
+
+## Key features
+
+- 🔀 Intercepts HTTP requests/responses and WebSocket frames (JSON bodies)
+- ✏️ Rewrite rules: `set_key`, `replace_value`, `set_path`, `set_body` —
+  for the request, the response, or both (HTTP)
+- 🎭 **Scenarios** — named rule sets you activate/deactivate with one action
+- 🖥️ Web UI: live traffic log, target/rule editors, RU/EN interface toggle
+- 🚀 One-command Docker Compose setup; `DEMO=1` gives you a modified request
+  in ~2 minutes with zero configuration
+- 🔒 Local-first: the UI, API and proxy are bound to `127.0.0.1` by default
+- 📴 Frontend assets are bundled locally — the interface works offline
+
+**Contents:** [Quick Start](#quick-start) · [Features](#features) ·
+[Security Notes](#security-notes) · [Platform Support](#platform-support) ·
+[Full Russian documentation](#содержание)
+
+---
+
+## Quick Start
+
+Prerequisites: Docker + Docker Compose; `git`, `make`, `curl` for the
+commands below.
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/hello3world/web_traffic_interceptor.git
+cd web_traffic_interceptor
+
+# 2. Start the stack (builds two small images on first run)
+docker compose up -d --build
+
+# 3. Open the web UI
+open http://127.0.0.1:8888   # macOS; on Linux: xdg-open http://127.0.0.1:8888
+
+# 4. (Only if you need HTTPS/WSS interception) extract the CA certificate
+make ca-cert
+
+# 5. First intercepted request — demo mode, zero configuration
+DEMO=1 docker compose up -d
+curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload
+```
+
+The last command returns the demo payload with `"status": "modified ✨"` —
+the value was rewritten by the demo rule while passing through the proxy, and
+the request appears in the web UI (**Traffic** tab) with a "changed" marker.
+Yes, the `backend` hostname works from your terminal: when a request goes
+through a proxy, the name is resolved by the proxy inside the Docker network,
+not by your machine — no `/etc/hosts` edits needed.
+
+> ⚠️ **Rewrites only happen for configured targets.** The proxy sees
+> everything: unmatched WebSocket connections are logged as 🔌
+> connect/disconnect events, and unmatched HTTP requests/responses with a JSON
+> body are logged with the "не распознан" ("not recognized") badge. Both are
+> visible in the **Traffic** tab and can be filtered by type
+> (All / WS / HTTP). Rewrite rules, however, apply only to *targets* you
+> created in the UI (**+ New target**). If the log is empty — check that your
+> traffic actually goes through the proxy, or use `DEMO=1`, which creates the
+> `[DEMO] Demo endpoint` target automatically.
+
+Notes:
+
+- If a default port is taken (e.g. your own PostgreSQL on `5432`), persist an
+  override in a `.env` file (see `.env.example`), e.g. `PG_PORT=5436`
+  (`UI_PORT` and `PROXY_PORT` work the same way).
+- To route a browser through the proxy, use `./launch-chrome.sh`
+  (macOS/Linux) or `launch-chrome.ps1` (Windows, PowerShell) — they start
+  Chrome with the proxy preconfigured and trust the CA automatically. Any
+  other HTTP client works too: point it at the proxy `127.0.0.1:8887`.
+- Plain HTTP needs no certificate. For HTTPS/WSS you must trust the
+  certificate from step 4 (see
+  [CA certificate management](#управление-ca-сертификатом)) — or just use
+  `./launch-chrome.sh`, which does it for you.
+- The demo target and rule are marked `[DEMO]` — delete them anytime from the
+  UI.
+
+---
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Interception | HTTP requests/responses + WebSocket (incoming text frames); JSON bodies; gzip/br handled transparently |
+| Rewrite rules | `set_key` (by key name), `replace_value` (by value), `set_path` (exact JSON path), `set_body` (whole body) |
+| Directions | HTTP: request, response or both; WebSocket: server → client frames |
+| Scenarios | Named rule sets per target; one-click activate/deactivate; applied within ~2–3 s, no restarts |
+| Web UI | Live log stream, targets/rules editors, message-based rule builder, RU/EN toggle |
+| Setup | Docker Compose, one command; demo mode via `DEMO=1` |
+| HTTPS/WSS | Own local CA per machine (`make ca-cert`); `./launch-chrome.sh` for zero-setup browser trust |
+| Storage | PostgreSQL; captured traffic is stored in plaintext — see [Security Notes](#security-notes) |
+
+---
+
+## Security Notes
+
+The defaults are safe for single-user local use. Read [SECURITY.md](SECURITY.md)
+before changing any of them.
+
+- **UI/API are bound to `127.0.0.1` by default.** Publishing them to your LAN
+  is an explicit opt-in (`UI_BIND=0.0.0.0`) and **requires** `API_TOKEN` —
+  [interface exposure](SECURITY.md#сетевая-экспозиция-интерфейса-безопасный-дефолт-и-осознанный-опт-ин).
+- **The proxy is bound to `127.0.0.1`.** If you republish port `8887` (e.g.
+  for mobile testing), you create an unauthenticated proxy on your network.
+  `MITM_BLOCK_GLOBAL=true` (default) blocks clients from *public* IPs only —
+  devices from private LAN ranges are **not** blocked —
+  [open proxy warning + mobile testing checklist](SECURITY.md#открытый-прокси-предупреждение).
+- **Captured traffic is stored in plaintext** in PostgreSQL (full JSON bodies,
+  including cookies/tokens of matched targets) —
+  [data storage](SECURITY.md#хранение-данных-открытый-текст-в-postgresql).
+- **The CA certificate is unique per machine** — never commit it —
+  [CA lifecycle](SECURITY.md#жизненный-цикл-ca-сертификата).
+- Vulnerability reports: [SECURITY.md](SECURITY.md#сообщение-об-уязвимостях).
+
+---
+
+## Platform Support
+
+| Platform | Status | Notes |
+|---|---|---|
+| macOS | ✅ Verified | Full path tested, incl. `./launch-chrome.sh` and CA trust |
+| Linux | ✅ Verified | Full path tested; `./launch-chrome.sh` auto-detects Chrome/Chromium |
+| Windows | 🟡 Script included, unverified | Containers run via Docker Desktop + WSL2; `.\launch-chrome.ps1` (PowerShell) mirrors `launch-chrome.sh`. Not tested on a live machine yet — feedback welcome! See [Запуск на Windows](#запуск-на-windows) |
+
+---
+
+## 🇷🇺 Полная документация на русском
+
+Ниже — полное руководство на русском языке: как это работает, установка,
+полный сценарий использования, цели и типы правил, сценарии, диагностика
+проблем, управление CA-сертификатом, переменные окружения и безопасность.
+
 > **Аддон к mitmproxy** + веб-интерфейс для управления им.
 >
 > 📦 GitHub: https://github.com/hello3world/web_traffic_interceptor
@@ -47,15 +189,16 @@
 4. [Полный сценарий использования](#полный-сценарий-использования) ← главное
 5. [Цели: WebSocket и HTTP](#цели-websocket-и-http)
 6. [Типы правил](#типы-правил)
-7. [Вкладка «Шаблоны»](#вкладка-сообщения)
-8. [Диагностика проблем](#диагностика-проблем)
-9. [Управление CA-сертификатом](#управление-ca-сертификатом)
-10. [Другие способы запуска mitmproxy](#другие-способы-запуска-mitmproxy)
-11. [Переменные окружения](#переменные-окружения)
-12. [Безопасность](#безопасность)
-13. [Разработка](#разработка)
-14. [Структура проекта](#структура-проекта)
-15. [Лицензия](#лицензия)
+7. [Сценарии](#сценарии)
+8. [Вкладка «Шаблоны»](#вкладка-сообщения)
+9. [Диагностика проблем](#диагностика-проблем)
+10. [Управление CA-сертификатом](#управление-ca-сертификатом)
+11. [Другие способы запуска mitmproxy](#другие-способы-запуска-mitmproxy)
+12. [Переменные окружения](#переменные-окружения)
+13. [Безопасность](#безопасность)
+14. [Разработка](#разработка)
+15. [Структура проекта](#структура-проекта)
+16. [Лицензия](#лицензия)
 
 ---
 
@@ -105,7 +248,8 @@
 
 - **Docker** и **Docker Compose** (Docker Desktop на macOS/Windows или Docker Engine на Linux).
 - **Google Chrome** (или Firefox) — браузер, который направим через прокси.
-- macOS / Linux / Windows. Примеры команд даны для **macOS** и **Linux**.
+- macOS / Linux / Windows. Примеры команд даны для **macOS** и **Linux**;
+  для Windows см. раздел [Запуск на Windows](#запуск-на-windows).
 
 ---
 
@@ -126,6 +270,13 @@ open http://localhost:8888
 
 **Это всё. Сертификат устанавливать НЕ нужно.**
 
+> 🚀 Хотите увидеть работу за 2 минуты без настройки? Запустите с `DEMO=1`:
+> `DEMO=1 docker compose up -d --build`, затем выполните
+> `curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload` —
+> запрос появится в интерфейсе уже изменённым (демо-цель создастся сама).
+> Команда выполняется прямо на хосте: имя `backend` при запросе через прокси
+> резолвит сам прокси внутри сети Docker, поэтому править `/etc/hosts` не нужно.
+
 Скрипт `launch-chrome.sh` запускает Chrome с флагом `--ignore-certificate-errors-spki-list`,
 который говорит браузеру доверять **только** нашему CA-сертификату — автоматически.
 Это работает как Charles Proxy: один раз настроил и забыл навсегда.
@@ -144,6 +295,39 @@ docker compose ps
 
 > Порты хоста можно переопределить: `UI_PORT=9000 PROXY_PORT=9090 docker compose up -d`.
 > Внутри контейнеров сервисы всегда слушают 8000 и 8080 — меняются только хост-порты.
+
+### Запуск на Windows
+
+Для нативного Windows есть аналог `launch-chrome.sh` — скрипт
+[`launch-chrome.ps1`](launch-chrome.ps1) (PowerShell 5.1+, входит в состав
+Windows 10/11). Контейнеры поднимаются так же (`docker compose up -d --build`
+на Docker Desktop с WSL2), затем:
+
+```powershell
+# из папки проекта
+cd путь\к\репозиторию
+.\launch-chrome.ps1 https://example.com
+```
+
+Если система не разрешает запуск скриптов:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\launch-chrome.ps1 https://example.com
+```
+
+Скрипт повторяет логику `launch-chrome.sh`: достаёт актуальный CA из контейнера,
+вычисляет отпечаток публичного ключа (SPKI) и запускает Chrome с флагом
+`--ignore-certificate-errors-spki-list` — **ставить сертификат в систему не нужно**.
+Отпечаток считается через `openssl`, если он доступен (есть вместе с Git for
+Windows), либо средствами .NET в **PowerShell 7** (`pwsh`); если ни то ни другое не
+найдено — скрипт подскажет, что установить. Переменные окружения те же: `PROXY_PORT`,
+`MITM_CONTAINER`, `WSI_CHROME_PROFILE`, `CHROME`.
+
+> ⚠️ Скрипт пока **не проверен на живом стенде** авторами (см.
+> [матрицу платформ](#platform-support)). Если что-то пошло не так — откройте
+> issue, либо воспользуйтесь ручным способом: запустите Chrome с флагом
+> `--proxy-server="http://127.0.0.1:8887"` и импортируйте `mitmproxy-ca-cert.pem`
+> в «Доверенные корневые центры сертификации» (`certlm.msc`).
 
 ---
 
@@ -181,6 +365,7 @@ docker compose logs -f mitmproxy   # полезно держать открыт�
 ./launch-chrome.sh https://example.com   # сразу открыть сайт
 # или через Make:
 make browser
+# на Windows: .\launch-chrome.ps1 https://example.com
 ```
 
 **Как это работает:**
@@ -267,17 +452,20 @@ security find-certificate -c mitmproxy -Z /Library/Keychains/System.keychain | g
 ### Шаг 4. Найдите реальные цели сайта (WS и HTTP)
 
 Аддон логирует **все** проходящие WS-соединения, даже незнакомые — как события
-🔌 с бейджем «не распознан». Это удобно, чтобы узнать реальные URL сокетов.
+🔌 с бейджем «не распознан». Нераспознанные HTTP-запросы и ответы (тело
+которых парсится как JSON) тоже попадают в логи с тем же бейджем. Так удобно
+узнавать реальные URL сокетов и эндпоинтов.
 
 1. В браузере через прокси откройте тестируемый сайт и походите по нему
    (откройте страницы, где обновляются данные в реальном времени).
 2. Откройте наш UI <http://localhost:8888> → вкладка **Логи**.
 3. Смотрите события 🔌 «соединение открыто» — там будут реальные URL сокетов.
 
-> **HTTP ведёт себя иначе, чем WS.** Незнакомые WebSocket-соединения логируются
-> автоматически, а HTTP-запросы попадают в логи **только после** создания
-> HTTP-цели с подходящим `url_match` (чтобы не засорять логи всем трафиком
-> сайта). Чтобы узнать нужные HTTP-эндпоинты заранее, смотрите вкладку
+> **Правила применяются только к настроенным целям.** Незнакомый трафик —
+> и WS-соединения, и HTTP-запросы/ответы с JSON-телом — виден в логах с
+> бейджем «не распознан», но подмены к нему не применяются: правил для него
+> нет. Чтобы подменять значения, создайте цель с подходящим `url_match`
+> (Шаг 5). Нужные HTTP-эндпоинты также можно заранее посмотреть во вкладке
 > **Network** в DevTools браузера.
 
 **Пример** (что можно увидеть в логах):
@@ -462,6 +650,143 @@ curl -X POST "http://localhost:8888/api/settings" -H 'Content-Type: application/
 
 ---
 
+## Сценарии
+
+**Сценарий** — именованный набор правил подмены для одной цели, который можно
+включить или выключить одним действием. Обычные (standalone) правила на вкладке
+**Правила** действуют всегда, пока включены; сценарий позволяет быстро включить
+заранее подготовленное состояние (например, «увести сущность в offline»),
+проверить реакцию UI и так же быстро вернуть исходное поведение.
+
+### Создание и редактирование (UI)
+
+Вкладка **Сценарии** (вторая после «Трафик»):
+
+- **«+ Новый сценарий»** (кнопка в тулбаре или в пустом списке) открывает
+  модальный редактор с тремя секциями:
+  - **Общие** — имя (обязательное и уникальное) и описание;
+  - **Цель** — выбор из существующих целей (WS/HTTP); сценарий привязан к одной
+    цели, все его правила применяются именно к ней;
+  - **Правила преобразования** — черновик: правила добавляются той же формой,
+    что и на вкладке «Правила» (те же типы правил, типы значения, направление
+    для HTTP-целей), включаются/выключаются чекбоксом, переупорядочиваются
+    стрелками ↑/↓, правятся и удаляются. Порядок правил в списке значим
+    (см. «Детерминизм» ниже).
+- Сохранение отправляет **весь документ целиком** (создание или полная замена
+  метаданных и правил). При дубле имени появляется инлайн-ошибка под полем
+  «Имя», черновик при этом не теряется.
+- Клик по строке списка или кнопка **✎** открывает редактор существующего
+  сценария. Правка **не меняет статус**: активный сценарий после сохранения
+  остаётся активным.
+- У несохранённого редактора работает защита от случайного закрытия (индикатор
+  и подтверждение), **Ctrl+Enter** сохраняет, **Esc** закрывает с подтверждением.
+
+### Активация и деактивация
+
+- Тумблер в строке списка (и в шапке редактора) включает/выключает сценарий:
+  у активного правила применяются к трафику, у неактивного — нет. Активная
+  строка выделяется в списке.
+- Применение **не мгновенное**: аддон перечитывает правила из backend по кэшу
+  с TTL (по умолчанию ~2 с, переменная `RULES_TTL`), поэтому фактическая
+  задержка — **2–3 секунды**. Это ожидаемое поведение — UI подскажет подсказкой;
+  перезапускать контейнеры не нужно.
+- Активация/деактивация идемпотентны (повторный вызов не ошибка) и доступны
+  через API (см. ниже).
+
+### Взаимодействие с обычными правилами (важно)
+
+Правила активных сценариев добавляются к standalone-правилам цели (вкладка
+**Правила**) и **перезаписывают их при конфликте в одном «слоте»** (одинаковый
+тип и ключ подмены):
+
+- правило **любого активного сценария** перезаписывает standalone-правило в том
+  же слоте;
+- **`set_body` активного сценария вытесняет все standalone-правила той же цели
+  и направления** — тело заменяется целиком, и точечные подмены фактически
+  отключаются;
+- после **деактивации** сценария standalone-поведение **возвращается**: обычные
+  правила хранятся в БД независимо и продолжают работать как прежде.
+
+### Детерминизм при нескольких активных сценариях
+
+Несколько активных сценариев на одной цели применяются вместе, конфликты
+разрешаются детерминированно:
+
+- на уровне слота выигрывает сценарий с **меньшим id** (созданный раньше);
+- внутри сценария выигрывает правило, стоящее в списке **позже** (больший
+  порядок);
+- выключенные (`enabled=false`) правила сценария не применяются; сценарий без
+  включённых правил на трафик не влияет.
+
+При двух и более активных сценариях UI показывает информационный баннер.
+
+> ⚠️ Если **цель сценария выключена** на вкладке «Цели», правила активного
+> сценария к трафику не применяются — цель должна быть включена.
+
+### Удаление сценария и защита целей
+
+- Сценарий удаляется кнопкой **✕** с подтверждением; его правила удаляются
+  вместе с ним.
+- **Цель, у которой есть сценарии, удалить нельзя**: `DELETE /api/settings/{socket}`
+  вернёт **409** `{"detail": "target has scenarios"}` при наличии **любого**
+  сценария на цели (активного или неактивного). Сначала удалите сценарии цели.
+
+### API сценариев (curl-примеры)
+
+Все операции доступны через REST (префикс `/api/scenarios`); аутентификация
+общая — `API_TOKEN` (заголовок `Authorization: Bearer …`, если токен задан).
+
+```bash
+# Список сценариев (без правил, с количеством rules_count)
+curl -s "http://localhost:8888/api/scenarios" | python3 -m json.tool
+
+# Создать сценарий (создаётся всегда неактивным;
+# порядок массива rules задаёт порядок правил, 0-based)
+curl -X POST "http://localhost:8888/api/scenarios" -H 'Content-Type: application/json' -d '{
+  "name": "Miner Offline",
+  "description": "Эмуляция офлайна для проверки UI",
+  "socket": "List",
+  "rules": [
+    { "rule_type": "replace_value", "match_value": "online",
+      "new_value": "offline", "value_type": "string", "enabled": true }
+  ]
+}'
+
+# Детали сценария с правилами
+curl -s "http://localhost:8888/api/scenarios/1" | python3 -m json.tool
+
+# Обновить (весь документ целиком: метаданные + полная замена правил;
+# статус НЕ меняется)
+curl -X PUT "http://localhost:8888/api/scenarios/1" -H 'Content-Type: application/json' -d '{
+  "name": "Miner Offline",
+  "socket": "List",
+  "rules": [
+    { "rule_type": "set_key", "match_key": "status",
+      "new_value": "offline", "value_type": "string" }
+  ]
+}'
+
+# Активировать / деактивировать (идемпотентно)
+curl -X POST "http://localhost:8888/api/scenarios/1/activate"
+curl -X POST "http://localhost:8888/api/scenarios/1/deactivate"
+
+# Удалить сценарий (правила удаляются каскадно)
+curl -X DELETE "http://localhost:8888/api/scenarios/1"
+```
+
+Нюансы:
+
+- Правила в документе задаются **без поля `socket`** — цель берётся из сценария.
+- Те же типы и поля, что у standalone-правил: `rule_type` = `set_key` /
+  `replace_value` / `set_path` / `set_body`; `value_type` = `number` / `string` /
+  `boolean` / `json`; `direction` = `request` / `response` / `both` (актуально
+  для HTTP-целей).
+- Ошибки: **404** — сценария нет; **409** — дубль имени; **422** — пустое имя,
+  несуществующая цель или некорректные поля; **401** — неверный или отсутствующий
+  `API_TOKEN` (если аутентификация включена).
+
+---
+
 ## Вкладка «Сообщения»
 
 Чтобы не набирать правила вручную, можно вставить **сырое сообщение** из сокета,
@@ -540,7 +865,7 @@ curl -X POST "http://localhost:8888/api/settings" -H 'Content-Type: application/
 ```bash
 docker cp wsi-mitmproxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ./mitmproxy-ca-cert.pem
 # или через make:
-make cert
+make ca-cert
 ```
 
 ### Установка и доверие (macOS)
@@ -613,6 +938,9 @@ docker run --rm -p 8887:8080 --user root \
 
 > `host.docker.internal` — чтобы контейнер видел backend на хосте (macOS/Windows).
 > Если backend тоже в Docker — используйте Вариант A.
+> По умолчанию такой прокси блокирует клиентов с публичными адресами
+> (`block_global`); риски опубликованного порта и опт-аут — в
+> [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение).
 
 ### Вариант C. Локально, без Docker
 
@@ -637,6 +965,7 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 | Сервис    | Переменная       | По умолчанию              | Назначение                                   |
 |-----------|------------------|---------------------------|-----------------------------------------------|
 | compose   | `UI_PORT`        | `8888`                    | хост-порт веб-интерфейса (→ 8000)              |
+| compose   | `UI_BIND`        | `127.0.0.1`               | адрес привязки веб-интерфейса на хосте; `0.0.0.0` — доступ из локальной сети (обязателен `API_TOKEN`) |
 | compose   | `PROXY_PORT`     | `8887`                    | хост-порт прокси (→ 8080)                     |
 | compose   | `PG_PORT`        | `5432`                    | хост-порт PostgreSQL (→ 5432)                 |
 | backend   | `DATABASE_URL`   | `postgresql://app:app_secret@postgres:5432/app` | подключение к PostgreSQL      |
@@ -644,9 +973,11 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 | backend   | `INTERNAL_TOKEN` | *(пусто)*                 | токен для внутреннего API (аддон → backend). Должен совпадать в обоих контейнерах |
 | backend   | `CORS_ORIGINS`   | `http://localhost:8888`  | разрешённые CORS origins (через запятую)       |
 | backend   | `MAX_LOGS`       | `50000`                   | максимальное количество строк в таблице логов. 0 = отключить retention |
+| backend   | `DEMO`           | `0`                       | демо-режим первого запуска: `1` — идемпотентный сид демо-цели + правила (см. «Установка и запуск») |
 | mitmproxy | `BACKEND_URL`    | `http://backend:8000`     | адрес backend для правил и логов               |
 | mitmproxy | `RULES_TTL`      | `2.0`                     | TTL кэша правил в аддоне (сек)                 |
 | mitmproxy | `INTERNAL_TOKEN` | *(пусто)*                 | токен для авторизации на backend (должен совпадать с backend) |
+| mitmproxy | `MITM_BLOCK_GLOBAL` | `true`                    | защита от открытого прокси (`block_global`): блокировать клиентов с публичными адресами (клиенты из частных диапазонов НЕ блокируются); опт-аут для доверенной сети — `false` (см. [SECURITY.md](SECURITY.md)) |
 
 > `UI_PORT` / `PROXY_PORT` меняют только хост-порты; внутри контейнеров сервисы
 > слушают 8000 и 8080, поэтому `BACKEND_URL` менять не нужно.
@@ -657,20 +988,36 @@ mitmdump -s mitmproxy/addon.py --listen-port 8887
 
 ## Безопасность
 
-По умолчанию инструмент работает **без аутентификации** — удобно для локальной
-разработки. Для развёртывания в общей сети рекомендуется включить защиту:
+По умолчанию веб-интерфейс и API публикуются только на `127.0.0.1` — они
+недоступны из сети, и инструмент работает **без аутентификации**, что удобно
+для локальной разработки на своей машине. Доступ из локальной сети — явный
+опт-ин, и при нём защита обязательна:
 
-1. **Аутентификация API** — задайте `API_TOKEN` и `INTERNAL_TOKEN` в `.env`.
+1. **Публикация интерфейса** — по умолчанию `UI_BIND=127.0.0.1` (порт только на
+   `127.0.0.1`). Чтобы открыть доступ из локальной сети, задайте `UI_BIND=0.0.0.0`
+   — в этом режиме **необходимо** включить аутентификацию (`API_TOKEN`), иначе
+   любой в сети получит полный доступ к перехваченному трафику и управлению
+   правилами. Эндпоинт `/api/config` отдаёт токен только аутентифицированным
+   клиентам.
+2. **Аутентификация API** — задайте `API_TOKEN` и `INTERNAL_TOKEN` в `.env`.
    UI автоматически передаёт токен в заголовке `Authorization: Bearer …`.
    Аддон mitmproxy использует `INTERNAL_TOKEN` для внутренних запросов.
-2. **CORS** — задайте `CORS_ORIGINS` с адресом вашего UI (по умолчанию `http://localhost:8888`).
-3. **Прокси привязан к localhost** — по умолчанию порт прокси `8887` слушает только
-   `127.0.0.1` и недоступен из сети.
-4. **Retention логов** — при `MAX_LOGS=50000` (по умолчанию) старые записи
+3. **CORS** — задайте `CORS_ORIGINS` с адресом вашего UI (по умолчанию `http://localhost:8888`).
+4. **Прокси привязан к localhost + защита от открытого прокси** — по умолчанию
+   порт прокси `8887` слушает только `127.0.0.1` и недоступен из сети.
+   Дополнительно прокси блокирует клиентов с публичными (глобальными)
+   IP-адресами (`MITM_BLOCK_GLOBAL=true`, опция mitmproxy `block_global`).
+   Честное ограничение: блокируются только публичные адреса — клиенты из
+   частных диапазонов (ваша локальная сеть) не блокируются даже с флагом по
+   умолчанию (см. [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение)).
+   Не перепривязывайте порт на `0.0.0.0` «для мобильного тестирования» без
+   прочтения [SECURITY.md](SECURITY.md#открытый-прокси-предупреждение) —
+   это создаёт неаутентифицированный прокси в вашей сети.
+5. **Retention логов** — при `MAX_LOGS=50000` (по умолчанию) старые записи
    удаляются при старте, предотвращая бесконечный рост базы.
-5. **HTTP-заголовки безопасности** — все ответы включают `X-Content-Type-Options`,
+6. **HTTP-заголовки безопасности** — все ответы включают `X-Content-Type-Options`,
    `X-Frame-Options`, `Referrer-Policy`.
-6. **Эндпоинт здоровья** — `GET /api/health` возвращает `{"status": "ok"}`
+7. **Эндпоинт здоровья** — `GET /api/health` возвращает `{"status": "ok"}`
    (используется Docker healthcheck, не требует авторизации).
 
 ---
@@ -688,6 +1035,7 @@ make browser       # запустить Chrome через прокси (ОСНО
 make logs          # логи контейнеров (follow)
 make db-shell      # подключиться к PostgreSQL
 make cert          # показать информацию о CA-сертификате
+make ca-cert       # скопировать CA-сертификат из контейнера на хост (не коммитить!)
 make test          # запустить тесты (pytest)
 make lint          # проверить код (ruff check + mypy)
 make format        # отформатировать код (ruff format)
@@ -704,9 +1052,18 @@ make typecheck     # проверка типов (mypy)
 
 ### Тесты
 
+Запуск защищён от случайного наведения на боевую базу: обязателен `TESTING=1`
+и база с суффиксом `_test` (по умолчанию `app_test`, создаётся набором
+автоматически; нужен запущенный композный PostgreSQL):
+
 ```bash
-make test          # или: cd backend && python -m pytest tests/ -v
+TESTING=1 DATABASE_URL=postgresql://app:app_secret@localhost:5432/app_test pytest
+# или:
+TESTING=1 DATABASE_URL=postgresql://app:app_secret@localhost:5432/app_test make test
 ```
+
+Если PostgreSQL опубликован на нестандартном порте (`PG_PORT`), укажите его в
+`DATABASE_URL`. Подробности защиты — в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Тестовые файлы: `backend/tests/test_api.py`, `test_phase0.py`, `test_phase1.py`,
 `test_addon.py`, `test_integration.py`.
@@ -744,7 +1101,7 @@ backend/
     test_addon.py               # unit-тесты аддона (правила, пути, кэш)
     test_integration.py         # интеграционные тесты (full flow)
   static/
-    index.html                  # UI (Tailwind CDN)
+    index.html                  # UI (локальные ресурсы, работает офлайн)
     app.js                      # ES module: точка входа (~250 строк)
     modules/
       api.js                    # fetch-обёртка с auth
@@ -756,6 +1113,7 @@ backend/
       utils.js                  # утилиты: DOM, JSON, подсветка
       i18n.js                   # локализация RU/EN
     i18n.js                     # (legacy, оставлен для совместимости)
+    vendor/                     # локальные версии фронтенд-библиотек (офлайн, без CDN)
 mitmproxy/
   Dockerfile
   requirements.txt

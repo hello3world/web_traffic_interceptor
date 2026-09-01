@@ -11,6 +11,13 @@ export const KIND_BADGE = {
   http: "bg-orange-500/15 text-orange-300 border-orange-500/40",
 };
 export const KIND_LABEL = { ws: "WS", http: "HTTP" };
+// Пометка демо-объектов (TASK-009): демо-цель создаётся с префиксом [DEMO]
+// в имени, чтобы её не приняли за боевую.
+export const DEMO_PREFIX = "[DEMO]";
+export const DEMO_BADGE = "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40";
+export function isDemoTarget(socket) {
+  return String(socket || "").startsWith(DEMO_PREFIX);
+}
 // Палитра для целей (по имени) — циклически.
 export const NAME_PALETTE = [
   "bg-sky-500/15 text-sky-300 border-sky-500/40",

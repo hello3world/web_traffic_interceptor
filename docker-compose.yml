@@ -22,13 +22,19 @@ services:
     build: ./backend
     container_name: wsi-backend
     ports:
-      - "${UI_PORT:-8888}:8000"   # веб-интерфейс + API (хост-порт можно переопределить: UI_PORT=9000)
+      # веб-интерфейс + API (хост-порт можно переопределить: UI_PORT=9000).
+      # По умолчанию привязан к 127.0.0.1 — интерфейс не виден из сети (безопасный дефолт).
+      # Доступ из локальной сети — явный опт-ин: задайте UI_BIND=0.0.0.0.
+      # ⚠️ При публикации в сети (UI_BIND=0.0.0.0) НЕОБХОДИМО включить
+      # аутентификацию, задав API_TOKEN (иначе любой в сети получит полный доступ).
+      - "${UI_BIND:-127.0.0.1}:${UI_PORT:-8888}:8000"
     environment:
       - DATABASE_URL=postgresql://app:app_secret@postgres:5432/app
       - API_TOKEN=${API_TOKEN:-}          # токен для аутентификации API (пусто = без auth)
       - INTERNAL_TOKEN=${INTERNAL_TOKEN:-} # токен для внутреннего API аддона (пусто = без auth)
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8888}
       - MAX_LOGS=${MAX_LOGS:-50000}       # максимальное количество строк в таблице логов
+      - DEMO=${DEMO:-0}                   # демо-режим первого запуска: 1 = сид демо-цели + правила (идемпотентно)
     volumes:
       - ./INTERFACE.md:/app/INTERFACE.md:ro
     depends_on:
@@ -41,7 +47,17 @@ services:
     container_name: wsi-mitmproxy
     user: root                       # entrypoint образа сделает chown ~/.mitmproxy и сбросит права
     ports:
-      - "127.0.0.1:${PROXY_PORT:-8887}:8080"   # HTTP/WS-прокси — привязан к localhost (S-002)
+      # HTTP/WS-прокси — привязан к localhost (S-002).
+      # ⚠️ Не перепривязывайте на 0.0.0.0 «для мобильного тестирования» без чтения
+      # SECURITY.md («Открытый прокси: предупреждение»): опубликованный порт
+      # создаёт неаутентифицированный прокси в вашей сети.
+      - "127.0.0.1:${PROXY_PORT:-8887}:8080"
+    # Переопределяет CMD образа (взаимодействие задокументировано в
+    # mitmproxy/Dockerfile): базовые флаги те же, а защита от открытого прокси
+    # управляется переменной окружения MITM_BLOCK_GLOBAL (TASK-005):
+    #   true (по умолчанию) — блокировать клиентов с публичными (глобальными) адресами;
+    #   false               — разрешить всем (осознанный опт-аут, см. SECURITY.md).
+    command: ["mitmdump", "-s", "/app/addon.py", "--listen-host", "0.0.0.0", "--listen-port", "8080", "--set", "block_global=${MITM_BLOCK_GLOBAL:-true}"]
     environment:
       - BACKEND_URL=http://backend:8000
       - RULES_TTL=2.0
