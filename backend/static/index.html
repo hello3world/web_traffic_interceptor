@@ -121,12 +121,12 @@
         </a>
       </div>
       <nav class="flex gap-1 ml-4 min-w-0 overflow-x-auto">
-        <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic">Трафик</button>
-        <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios">Сценарии</button>
-        <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets">Цели</button>
-        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules">Правила</button>
-        <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates">Шаблоны</button>
-        <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.help">Помощь</button>
+        <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic" data-i18n-title="tab.trafficTitle">Трафик</button>
+        <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios" data-i18n-title="tab.scenariosTitle">Сценарии</button>
+        <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets" data-i18n-title="tab.targetsTitle">Цели</button>
+        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules" data-i18n-title="tab.rulesTitle">Правила</button>
+        <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates" data-i18n-title="tab.templatesTitle">Шаблоны</button>
+        <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.help" data-i18n-title="tab.helpTitle">Помощь</button>
       </nav>
       <div class="ml-auto flex items-center gap-3 text-sm">
         <div class="flex items-center gap-2">
@@ -182,18 +182,20 @@
 
     <!-- ======================= СЦЕНАРИИ ======================= -->
     <section id="tab-scenarios" class="hidden">
-      <div class="flex items-center gap-3 mb-4">
+      <div class="flex items-center gap-3 mb-1">
         <button id="btnNewScenario" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="scen.new">+ Новый сценарий</button>
       </div>
+      <p class="text-xs text-slate-500 mb-4" data-i18n="scen.hint">Сценарий — именованный набор правил. Тумблер применяет его поверх обычных правил цели (через 2–3 с); выключение возвращает трафик в исходное состояние.</p>
       <div id="scenBannerWrap"></div>
       <div id="scenariosPanel"></div>
     </section>
 
     <!-- ======================= ЦЕЛИ ======================= -->
     <section id="tab-targets" class="hidden">
-      <div class="flex items-center gap-3 mb-4">
+      <div class="flex items-center gap-3 mb-1">
         <button id="btnNewTarget" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="rules.newTarget">+ Новая цель</button>
       </div>
+      <p class="text-xs text-slate-500 mb-4" data-i18n="targets.hint">Здесь задаются цели перехвата. Кнопка ⏸/▶ — главный выключатель: отключает всю подмену для цели, включая правила сценариев.</p>
 
       <!-- Форма добавления цели -->
       <div id="newTargetForm" class="hidden bg-panel border border-edge rounded-lg p-4 mb-4">
@@ -229,7 +231,7 @@
 
     <!-- ======================= ПРАВИЛА ======================= -->
     <section id="tab-rules" class="hidden">
-      <div class="flex flex-wrap items-center gap-3 mb-4">
+      <div class="flex flex-wrap items-center gap-3 mb-1">
         <label class="flex items-center gap-2 text-sm text-slate-400">
           <span data-i18n="rules.target">Цель:</span>
           <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200"></select>
@@ -241,6 +243,8 @@
           </select>
         </label>
       </div>
+
+      <p class="text-xs text-slate-500 mb-4" data-i18n="rules.hint">Правила подмены работают самостоятельно; активированные сценарии добавляются поверх них.</p>
 
       <!-- Редактор полей подтянутого шаблона -->
       <div id="ruleMsgEditor" class="hidden bg-panel border border-edge rounded-lg p-4 space-y-3 mb-4">
@@ -362,6 +366,6 @@
   </div>
 
   <!-- i18n now loaded via ES module (modules/i18n.js) -->
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=11"></script>
 </body>
 </html>

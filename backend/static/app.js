@@ -72,7 +72,16 @@ function init() {
     scenarios: loadScenariosView,
     targets: loadTargetsView,
     rules: loadRules,
-    templates: loadMessages,
+    templates: () => {
+      loadMessages();
+      // Вкладка стала видимой — пересчитать высоту редакторов шаблонов
+      // (на скрытой вкладке autoResize пропускается: scrollHeight = 0).
+      ["#msgRaw", "#msgEdited"].forEach((sel) => {
+        const ta = $(sel);
+        const pre = ta && ta.closest(".json-editor-wrap");
+        if (ta && pre) syncTplHighlight(ta, pre.querySelector("pre"));
+      });
+    },
   });
 
   setTab(localStorage.getItem("wti_tab") || "traffic");

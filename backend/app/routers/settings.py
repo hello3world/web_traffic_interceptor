@@ -23,7 +23,11 @@ async def api_create_setting(s: SettingCreate):
     return await crud.create_setting(db, s)
 
 
-@router.put("/{socket}")
+# Конвертер :path — обязателен: socket (имя цели) может содержать слэши
+# (напр. «/api/v1/miners/dashboard_ws»). Uvicorn декодирует %2F в «/» ДО
+# роутинга, поэтому односегментный {socket} такие имена не матчил и отдавал
+# 404 ещё до хендлера (баг: нельзя выключить/удалить цель со слэшами в имени).
+@router.put("/{socket:path}")
 async def api_update_setting(socket: str, patch: SettingUpdate):
     db = await database.get_db()
     updated = await crud.update_setting(db, socket, patch)
@@ -32,7 +36,7 @@ async def api_update_setting(socket: str, patch: SettingUpdate):
     return updated
 
 
-@router.delete("/{socket}")
+@router.delete("/{socket:path}")
 async def api_delete_setting(socket: str):
     db = await database.get_db()
     try:
@@ -40,7 +44,8 @@ async def api_delete_setting(socket: str):
     except crud.TargetHasScenariosError as exc:
         # ADR-004: цель со сценариями не удаляется. Политика ARCH-001 —
         # блокирует любой сценарий (активный или неактивный).
-        raise HTTPException(status_code=409, detail="target has scenarios") from exc
+        raise HTTPException(
+            status_code=409, detail="target has scenarios") from exc
     if not ok:
         raise HTTPException(status_code=404, detail="socket not found")
     return {"ok": True}

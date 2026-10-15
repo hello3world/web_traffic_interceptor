@@ -303,6 +303,37 @@ class TestSettingsCRUD:
         await client.delete("/api/settings/WS1")
         assert (await client.get("/api/rules")).json() == []
 
+    async def test_update_socket_with_slashes(self, client):
+        """Регрессия: toggle цели со слэшами в имени (/api/v1/miners/dashboard_ws).
+
+        Uvicorn декодирует %2F в «/» ДО роутинга, поэтому односегментный роут
+        /api/settings/{socket} такие имена не матчил → 404 ещё до хендлера.
+        Фикс: конвертер {socket:path}. Путь закодирован ровно так, как это
+        делает фронтенд через encodeURIComponent.
+        """
+        await create_target(
+            client,
+            "/api/v1/miners/dashboard_ws",
+            "/api/v1/miners/dashboard_ws",
+        )
+        resp = await client.put(
+            "/api/settings/%2Fapi%2Fv1%2Fminers%2Fdashboard_ws",
+            json={"enabled": False},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["enabled"] is False
+
+    async def test_delete_socket_with_slashes(self, client):
+        """Регрессия: удаление цели со слэшами в имени (та же причина 404)."""
+        await create_target(
+            client,
+            "/api/v1/miners/dashboard_ws",
+            "/api/v1/miners/dashboard_ws",
+        )
+        resp = await client.delete("/api/settings/%2Fapi%2Fv1%2Fminers%2Fdashboard_ws")
+        assert resp.status_code == 200
+        assert (await client.get("/api/settings")).json() == []
+
 
 # --------------------------------------------------------------------------
 # Регрессии: генерация правил из шаблона

@@ -151,8 +151,20 @@ export function highlightJSON(text) {
 
 // Авторастягивание textarea по содержимому.
 export function autoResize(ta) {
+  // Элемент вне DOM или скрыт (display:none) → scrollHeight = 0: высоту не
+  // трогаем, иначе редактор «схлопывается» до min-height до первого ввода.
+  if (!ta.isConnected || ta.getClientRects().length === 0) return;
+  // Схлопывание в auto заставляет браузер проскроллить textarea к каретке —
+  // сохраняем скролл textarea и окна, чтобы каретка не «прилипала» к низу.
+  const taTop = ta.scrollTop;
+  const taLeft = ta.scrollLeft;
+  const winX = window.scrollX;
+  const winY = window.scrollY;
   ta.style.height = "auto";
   ta.style.height = ta.scrollHeight + "px";
+  ta.scrollTop = taTop;
+  ta.scrollLeft = taLeft;
+  window.scrollTo(winX, winY);
 }
 
 // Skeleton-заглушки для загрузки (X-5)

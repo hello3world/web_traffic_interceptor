@@ -506,6 +506,9 @@ export function ruleForm(socket, kind = "ws", editRule = null, onCancel = null, 
     if (rt === "set_body") {
       fieldsRow.classList.add("hidden");
       bodyWrap.classList.remove("hidden");
+      // Блок стал видимым — пересчитать высоту редактора
+      // (на скрытом элементе scrollHeight = 0, autoResize её не считает).
+      syncBodyHighlight();
     } else {
       fieldsRow.classList.remove("hidden");
       bodyWrap.classList.add("hidden");
@@ -538,6 +541,9 @@ export function ruleForm(socket, kind = "ws", editRule = null, onCancel = null, 
   }
   syncFormType();
   syncBodyHighlight();
+  // Форма ещё не в DOM (caller вставит её после return) — пересчитываем
+  // высоту на следующем кадре, когда элемент уже примонтирован и видим.
+  requestAnimationFrame(syncBodyHighlight);
 
   if (isEdit && onCancel) {
     form.querySelector("[data-cancel]").addEventListener("click", onCancel);
