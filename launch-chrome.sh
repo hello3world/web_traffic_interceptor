@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 #
-# Запуск Chrome через mitmproxy БЕЗ установки CA-сертификата в систему.
+# Запуск Chrome через mitmproxy без ручной возни с сертификатами.
 #
-# Проблема «каждый раз приходится переустанавливать сертификат» и ошибки доступа
-# к «Связке ключей» возникают из-за доверия CA в системном хранилище macOS.
-# Здесь мы этого не делаем вообще: Chrome получает флаг
+# Скрипт ОДИН РАЗ добавляет CA mitmproxy в доверенные текущего пользователя:
+#   macOS — в связку ключей «Вход» (login keychain, без sudo);
+#   Linux — в NSS-базу Chrome (~/.pki/nssdb, нужен certutil из пакета
+#           libnss3-tools).
+# После этого Chrome запускается БЕЗ спецфлагов и не показывает баннер
+# «unsupported command-line flag». Доверие переживает перезагрузку — ничего
+# переустанавливать не нужно.
+#
+# Фолбэк: если добавить доверие не удалось (нет прав/инструментов), скрипт,
+# как раньше, передаёт Chrome флаг
 #   --ignore-certificate-errors-spki-list=<отпечаток ПУБЛИЧНОГО КЛЮЧА нашего CA>
-# и принимает сертификаты, подписанные ИМЕННО нашим mitmproxy-CA (и никакими
-# другими). Это безопаснее полного --ignore-certificate-errors и не требует
-# ни sudo, ни «Связки ключей», ни повторной установки после перезагрузки.
+# (безопаснее полного --ignore-certificate-errors: доверяется ИМЕННО наш CA).
 #
 # Отпечаток вычисляется на лету из актуального CA работающего контейнера,
 # поэтому даже если CA когда-нибудь пересоздастся — скрипт подхватит его сам.
@@ -78,23 +83,69 @@ fi
 
 mkdir -p "$PROFILE_DIR"
 
+# --- 4. Доверие к CA — чтобы Chrome не показывал баннер о спецфлаге --------
+# Chrome всегда показывает «You are using an unsupported command-line flag»
+# для --ignore-certificate-errors-spki-list, поэтому сначала пробуем сделать
+# наш CA доверенным (одноразово, только для текущего пользователя) и запустить
+# Chrome вообще без спецфлагов.
+USE_SPKI_FLAG=1
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+  WANT_FP="$(openssl x509 -in "$CA_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
+  HAVE_FP="$(security find-certificate -a -Z "$LOGIN_KEYCHAIN" 2>/dev/null \
+      | awk '/^SHA-1/ {print $NF}' || true)"
+  if printf '%s\n' "$HAVE_FP" | grep -qxF "$WANT_FP"; then
+    USE_SPKI_FLAG=0  # этот CA уже в связке ключей (добавлен ранее)
+  else
+    echo "Добавляю CA mitmproxy в связку ключей (одноразово;"
+    echo "macOS может один раз спросить пароль пользователя)..."
+    if security add-trusted-cert -r trustRoot -p ssl \
+        -k "$LOGIN_KEYCHAIN" "$CA_PEM" >/dev/null 2>&1 \
+      && security find-certificate -a -Z "$LOGIN_KEYCHAIN" 2>/dev/null \
+        | awk '/^SHA-1/ {print $NF}' | grep -qxF "$WANT_FP"; then
+      USE_SPKI_FLAG=0
+    fi
+  fi
+else
+  # Linux: Chrome читает доверенные сертификаты из общей NSS-базы ~/.pki/nssdb
+  if command -v certutil >/dev/null 2>&1; then
+    mkdir -p "$HOME/.pki/nssdb"
+    certutil -d sql:"$HOME/.pki/nssdb" -D -n "mitmproxy-wsi" >/dev/null 2>&1 || true
+    if certutil -d sql:"$HOME/.pki/nssdb" -A -n "mitmproxy-wsi" -t "C,," \
+        -i "$CA_PEM" >/dev/null 2>&1; then
+      USE_SPKI_FLAG=0
+    fi
+  fi
+fi
+
 echo "Прокси:   http://${PROXY_HOST}:${PROXY_PORT}"
 echo "Профиль:  ${PROFILE_DIR}  (постоянный, переживает перезагрузку)"
-echo "CA SPKI:  ${SPKI}"
+if [ "$USE_SPKI_FLAG" -eq 0 ]; then
+  echo "CA:       добавлен в доверенные (специальный флаг Chrome не нужен)"
+else
+  echo "CA SPKI:  ${SPKI}"
+  echo "Внимание: добавить доверие к CA не удалось — Chrome запустится со"
+  echo "спецфлагом и покажет баннер 'unsupported command-line flag'. Это норма."
+fi
 echo ""
 echo "Запускаю Chrome через прокси..."
-echo "(предупреждение Chrome о флаге вверху окна — норма, игнорируйте)"
 
 # Запускаем Chrome в фоне, подавляем его внутренний шум (updater, crashpad,
 # GCM и пр. — это НЕ связано с прокси, это фоновые сервисы самого Chrome).
-"$CHROME" \
-  --proxy-server="http://${PROXY_HOST}:${PROXY_PORT}" \
-  --ignore-certificate-errors-spki-list="${SPKI}" \
-  --user-data-dir="${PROFILE_DIR}" \
-  --no-first-run \
-  --no-default-browser-check \
-  ${START_URL:+"$START_URL"} \
-  >/dev/null 2>&1 &
+CHROME_ARGS=(
+  --proxy-server="http://${PROXY_HOST}:${PROXY_PORT}"
+  --user-data-dir="${PROFILE_DIR}"
+  --no-first-run
+  --no-default-browser-check
+)
+if [ "$USE_SPKI_FLAG" -eq 1 ]; then
+  CHROME_ARGS+=(--ignore-certificate-errors-spki-list="${SPKI}")
+fi
+if [ -n "$START_URL" ]; then
+  CHROME_ARGS+=("$START_URL")
+fi
+"$CHROME" "${CHROME_ARGS[@]}" >/dev/null 2>&1 &
 
 CHROME_PID=$!
 echo "Chrome запущен (PID: ${CHROME_PID}). Терминал можно закрыть."

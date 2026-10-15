@@ -103,14 +103,14 @@ function logCard(log) {
 
   const head = el("div", "flex items-center gap-2 px-3 py-2 cursor-pointer select-none hover:bg-panel2");
   head.innerHTML = `
-    <span class="text-xs text-slate-500 tabular-nums">${esc(time)}</span>
-    <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}${esc(evtLabel)}</span>
-    <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
+    <span class="text-xs text-slate-500 tabular-nums shrink-0 whitespace-nowrap">${esc(time)}</span>
+    <span class="px-1.5 py-0.5 rounded border text-xs font-medium shrink-0 ${kindCls}">${esc(KIND_LABEL[kind] || kind)}${esc(evtLabel)}</span>
+    <span class="px-2 py-0.5 rounded border text-xs font-medium truncate max-w-[260px] ${badge}" title="${esc(log.socket)}">${esc(log.socket)}</span>
     ${log.changed
-      ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs">${esc(t("log.changed"))}</span>`
-      : `<span class="px-2 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs">${esc(t("log.unchanged"))}</span>`}
-    <span class="ml-auto text-xs text-slate-500 truncate max-w-[40%]">${esc(log.url || "")}</span>
-    <span class="text-slate-500 text-xs">▾</span>`;
+      ? `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-xs shrink-0">${esc(t("log.changed"))}</span>`
+      : `<span class="px-2 py-0.5 rounded bg-slate-600/20 text-slate-400 border border-slate-600/40 text-xs shrink-0">${esc(t("log.unchanged"))}</span>`}
+    <span class="ml-auto text-xs text-slate-500 truncate max-w-[40%]" title="${esc(log.url || "")}">${esc(log.url || "")}</span>
+    <span class="text-slate-500 text-xs shrink-0">▾</span>`;
 
   const body = el("div", "hidden border-t border-edge");
   if (log.changed && log.after_json) {
@@ -146,12 +146,12 @@ function connCard(log) {
   const time = (log.ts || "").replace("T", " ").split(".")[0];
   const card = el("div", "bg-panel/50 border border-dashed border-edge rounded-lg px-3 py-2 flex flex-wrap items-center gap-2 fade-in");
   card.innerHTML = `
-    <span class="text-xs text-slate-500 tabular-nums">${esc(time)}</span>
-    <span>${isOpen ? "\uD83D\uDD0C" : "\u26D4"}</span>
-    <span class="px-2 py-0.5 rounded border text-xs font-medium ${badge}">${esc(log.socket)}</span>
-    <span class="text-xs ${isOpen ? "text-emerald-300" : "text-slate-400"}">${esc(isOpen ? t("conn.open") : t("conn.close"))}</span>
-    ${known ? "" : `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs">${esc(t("conn.noRules"))}</span>`}
-    <span class="ml-auto text-xs text-slate-400 font-mono truncate max-w-[50%]">${esc(log.url || "")}</span>`;
+    <span class="text-xs text-slate-500 tabular-nums shrink-0 whitespace-nowrap">${esc(time)}</span>
+    <span class="shrink-0">${isOpen ? "\uD83D\uDD0C" : "\u26D4"}</span>
+    <span class="px-2 py-0.5 rounded border text-xs font-medium truncate max-w-[260px] ${badge}" title="${esc(log.socket)}">${esc(log.socket)}</span>
+    <span class="text-xs shrink-0 ${isOpen ? "text-emerald-300" : "text-slate-400"}">${esc(isOpen ? t("conn.open") : t("conn.close"))}</span>
+    ${known ? "" : `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs shrink-0">${esc(t("conn.noRules"))}</span>`}
+    <span class="ml-auto text-xs text-slate-400 font-mono truncate max-w-[50%]" title="${esc(log.url || "")}">${esc(log.url || "")}</span>`;
   // «↗ Создать цель» для нераспознанных соединений (S1-1)
   if (!known && log.url) {
     const btn = el("button", "text-xs px-2 py-0.5 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30");

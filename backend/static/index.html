@@ -107,7 +107,7 @@
 <body class="bg-base text-slate-200 min-h-screen antialiased">
   <!-- Header -->
   <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
       <div class="flex items-center gap-2.5">
         <a href="https://github.com/hello3world/web_traffic_interceptor" target="_blank" rel="noopener" class="flex items-center gap-2.5 hover:opacity-80 transition-opacity">
           <img src="/static/icon.png" alt="WebTraffic Interceptor"
@@ -120,7 +120,7 @@
           </div>
         </a>
       </div>
-      <nav class="flex gap-1 ml-4">
+      <nav class="flex gap-1 ml-4 min-w-0 overflow-x-auto">
         <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic">Трафик</button>
         <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios">Сценарии</button>
         <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets">Цели</button>
@@ -142,12 +142,12 @@
   <main class="max-w-7xl mx-auto px-4 py-5">
     <!-- ======================= ТРАФИК ======================= -->
     <section id="tab-traffic">
-      <div class="grid lg:grid-cols-[260px_1fr] gap-4">
+      <div class="grid lg:grid-cols-[260px_minmax(0,1fr)] gap-4">
         <!-- Левая панель: статусы целей -->
-        <aside id="trafficRail" class="bg-panel border border-edge rounded-lg p-3 space-y-1 lg:max-h-[calc(100vh-120px)] overflow-auto"></aside>
+        <aside id="trafficRail" class="min-w-0 bg-panel border border-edge rounded-lg p-3 space-y-1 lg:max-h-[calc(100vh-120px)] overflow-auto"></aside>
 
         <!-- Поток логов -->
-        <div>
+        <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2 mb-4">
             <select id="fltSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm">
               <option value="" data-i18n="logs.allTargets">Все цели</option>
