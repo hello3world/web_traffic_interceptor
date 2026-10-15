@@ -2,143 +2,140 @@
 
 <!-- TODO: добавить скриншот/гифку перед публикацией -->
 
-**Scenario-driven traffic modification for QA teams.** An open-source
-[mitmproxy](https://mitmproxy.org/) add-on with a web interface: intercept
-HTTP and WebSocket traffic between your browser (or any HTTP client) and the
-backend, and rewrite JSON payloads on the fly — through a UI, with
-declarative rules, no Python knowledge required.
+**Сценарная подмена трафика для QA-команд.** Open-source
+[mitmproxy](https://mitmproxy.org/)-аддон с веб-интерфейсом: перехватывает
+HTTP- и WebSocket-трафик между браузером (или любым HTTP-клиентом) и бэкендом
+и на лету переписывает JSON — через UI, декларативными правилами, без знания
+Python.
 
-Force the rare states your backend never returns: an error payload, an empty
-list, an `offline` entity, a changed number in a WebSocket stream — and watch
-how your frontend reacts.
+Симулируйте редкие состояния, которые бэкенд никогда не вернёт: ошибочный
+ответ, пустой список, сущность в статусе `offline`, изменённое число в
+WebSocket-потоке — и смотрите, как на это реагирует фронтенд.
 
-## Key features
+## Ключевые возможности
 
-- 🔀 Intercepts HTTP requests/responses and WebSocket frames (JSON bodies)
-- ✏️ Rewrite rules: `set_key`, `replace_value`, `set_path`, `set_body` —
-  for the request, the response, or both (HTTP)
-- 🎭 **Scenarios** — named rule sets you activate/deactivate with one action
-- 🖥️ Web UI: live traffic log, target/rule editors, RU/EN interface toggle
-- 🚀 One-command Docker Compose setup; `DEMO=1` gives you a modified request
-  in ~2 minutes with zero configuration
-- 🔒 Local-first: the UI, API and proxy are bound to `127.0.0.1` by default
-- 📴 Frontend assets are bundled locally — the interface works offline
+- 🔀 Перехват HTTP-запросов/ответов и WebSocket-кадров (JSON-тело)
+- ✏️ Правила подмены: `set_key`, `replace_value`, `set_path`, `set_body` —
+  для запроса, ответа или обоих (HTTP)
+- 🎭 **Сценарии** — именованные наборы правил, которые включаются и выключаются одним действием
+- 🖥️ Веб-интерфейс: живой лог трафика, редакторы целей/правил, переключатель RU/EN
+- 🚀 Запуск одной командой через Docker Compose; `DEMO=1` даёт изменённый запрос
+  за ~2 минуты без какой-либо настройки
+- 🔒 Local-first: UI, API и прокси по умолчанию привязаны к `127.0.0.1`
+- 📴 Фронтенд-ресурсы лежат локально — интерфейс работает офлайн
 
-**Contents:** [Quick Start](#quick-start) · [Features](#features) ·
-[Security Notes](#security-notes) · [Platform Support](#platform-support) ·
-[Full Russian documentation](#содержание)
+**Содержание:** [Быстрый старт](#быстрый-старт) · [Возможности](#возможности) ·
+[Безопасность](#примечания-по-безопасности) · [Поддержка платформ](#поддержка-платформ) ·
+[Полное руководство](#полное-руководство)
 
 ---
 
-## Quick Start
+## Быстрый старт
 
-Prerequisites: Docker + Docker Compose; `git`, `make`, `curl` for the
-commands below.
+Требуется: Docker + Docker Compose; `git`, `make`, `curl` для команд ниже.
 
 ```bash
-# 1. Clone the repository
+# 1. Клонируйте репозиторий
 git clone https://github.com/hello3world/web_traffic_interceptor.git
 cd web_traffic_interceptor
 
-# 2. Start the stack (builds two small images on first run)
+# 2. Поднимите стек (при первом запуске соберутся два небольших образа)
 docker compose up -d --build
 
-# 3. Open the web UI
-open http://127.0.0.1:8888   # macOS; on Linux: xdg-open http://127.0.0.1:8888
+# 3. Откройте веб-интерфейс
+open http://127.0.0.1:8888   # macOS; на Linux: xdg-open http://127.0.0.1:8888
 
-# 4. (Only if you need HTTPS/WSS interception) extract the CA certificate
+# 4. (Только если нужен перехват HTTPS/WSS) извлеките CA-сертификат
 make ca-cert
 
-# 5. First intercepted request — demo mode, zero configuration
+# 5. Первый перехваченный запрос — демо-режим, без какой-либо настройки
 DEMO=1 docker compose up -d
 curl -x http://127.0.0.1:8887 http://backend:8000/api/demo/payload
 ```
 
-The last command returns the demo payload with `"status": "modified ✨"` —
-the value was rewritten by the demo rule while passing through the proxy, and
-the request appears in the web UI (**Traffic** tab) with a "changed" marker.
-Yes, the `backend` hostname works from your terminal: when a request goes
-through a proxy, the name is resolved by the proxy inside the Docker network,
-not by your machine — no `/etc/hosts` edits needed.
+Последняя команда вернёт демо-ответ с `"status": "modified ✨"` — значение
+переписало демо-правило на проходе через прокси, и запрос появится в
+веб-интерфейсе (вкладка **«Трафик»**) с пометкой «изменено». Да, хостнейм
+`backend` работает прямо из терминала: когда запрос идёт через прокси, имя
+резолвит сам прокси внутри сети Docker, а не ваша машина — править `/etc/hosts`
+не нужно.
 
-> ⚠️ **Rewrites only happen for configured targets.** The proxy sees
-> everything: unmatched WebSocket connections are logged as 🔌
-> connect/disconnect events, and unmatched HTTP requests/responses with a JSON
-> body are logged with the "не распознан" ("not recognized") badge. Both are
-> visible in the **Traffic** tab and can be filtered by type
-> (All / WS / HTTP). Rewrite rules, however, apply only to *targets* you
-> created in the UI (**+ New target**). If the log is empty — check that your
-> traffic actually goes through the proxy, or use `DEMO=1`, which creates the
-> `[DEMO] Demo endpoint` target automatically.
+> ⚠️ **Подмена происходит только для настроенных целей.** Прокси видит всё:
+> не совпавшие с целями WebSocket-соединения логируются как 🔌 события
+> соединения/отключения, а не совпавшие HTTP-запросы/ответы с JSON-телом — с
+> бейджем «не распознан». И то и другое видно на вкладке **«Трафик»**, их можно
+> фильтровать по типу (Все / WS / HTTP). Правила подмены, однако, применяются
+> только к *целям*, которые вы создали в UI (**+ Новая цель**). Если лог пуст —
+> проверьте, что трафик действительно идёт через прокси, или используйте
+> `DEMO=1`, который сам создаст цель `[DEMO] Demo endpoint`.
 
-Notes:
+Примечания:
 
-- If a default port is taken (e.g. your own PostgreSQL on `5432`), persist an
-  override in a `.env` file (see `.env.example`), e.g. `PG_PORT=5436`
-  (`UI_PORT` and `PROXY_PORT` work the same way).
-- To route a browser through the proxy, use `./launch-chrome.sh`
-  (macOS/Linux) or `launch-chrome.ps1` (Windows, PowerShell) — they start
-  Chrome with the proxy preconfigured and trust the CA automatically. Any
-  other HTTP client works too: point it at the proxy `127.0.0.1:8887`.
-- Plain HTTP needs no certificate. For HTTPS/WSS you must trust the
-  certificate from step 4 (see
-  [CA certificate management](#управление-ca-сертификатом)) — or just use
-  `./launch-chrome.sh`, which does it for you.
-- The demo target and rule are marked `[DEMO]` — delete them anytime from the
-  UI.
+- Если порт по умолчанию занят (например, вашим собственным PostgreSQL на
+  `5432`), закрепите переопределение в файле `.env` (см. `.env.example`),
+  например `PG_PORT=5436` (`UI_PORT` и `PROXY_PORT` работают так же).
+- Чтобы направить браузер через прокси, используйте `./launch-chrome.sh`
+  (macOS/Linux) или `launch-chrome.ps1` (Windows, PowerShell) — они запускают
+  Chrome уже с настроенным прокси и автоматически доверяют CA. Подойдёт и любой
+  другой HTTP-клиент: направьте его на прокси `127.0.0.1:8887`.
+- Обычному HTTP сертификат не нужен. Для HTTPS/WSS нужно доверить сертификат из
+  шага 4 (см. [Управление CA-сертификатом](#управление-ca-сертификатом)) — или
+  просто используйте `./launch-chrome.sh`, который сделает это за вас.
+- Демо-цель и правило помечены `[DEMO]` — удалите их в любой момент из UI.
 
 ---
 
-## Features
+## Возможности
 
-| Area | What you get |
+| Область | Что получаете |
 |---|---|
-| Interception | HTTP requests/responses + WebSocket (incoming text frames); JSON bodies; gzip/br handled transparently |
-| Rewrite rules | `set_key` (by key name), `replace_value` (by value), `set_path` (exact JSON path), `set_body` (whole body) |
-| Directions | HTTP: request, response or both; WebSocket: server → client frames |
-| Scenarios | Named rule sets per target; one-click activate/deactivate; applied within ~2–3 s, no restarts |
-| Web UI | Live log stream, targets/rules editors, message-based rule builder, RU/EN toggle |
-| Setup | Docker Compose, one command; demo mode via `DEMO=1` |
-| HTTPS/WSS | Own local CA per machine (`make ca-cert`); `./launch-chrome.sh` for zero-setup browser trust |
-| Storage | PostgreSQL; captured traffic is stored in plaintext — see [Security Notes](#security-notes) |
+| Перехват | HTTP-запросы/ответы + WebSocket (входящие текстовые кадры); JSON-тело; gzip/br обрабатывается прозрачно |
+| Правила подмены | `set_key` (по имени ключа), `replace_value` (по значению), `set_path` (точный JSON-путь), `set_body` (всё тело) |
+| Направления | HTTP: запрос, ответ или оба; WebSocket: кадры сервер → клиент |
+| Сценарии | Именованные наборы правил для каждой цели; активация/деактивация одним кликом; применяются за ~2–3 с, без перезапусков |
+| Веб-интерфейс | Живой поток логов, редакторы целей/правил, построитель правил из сообщения, переключатель RU/EN |
+| Установка | Docker Compose, одна команда; демо-режим через `DEMO=1` |
+| HTTPS/WSS | Собственный локальный CA на каждую машину (`make ca-cert`); `./launch-chrome.sh` для доверия браузеру без настройки |
+| Хранилище | PostgreSQL; перехваченный трафик хранится в открытом виде — см. [Безопасность](#примечания-по-безопасности) |
 
 ---
 
-## Security Notes
+## Примечания по безопасности
 
-The defaults are safe for single-user local use. Read [SECURITY.md](SECURITY.md)
-before changing any of them.
+Значения по умолчанию безопасны для локального использования одним человеком.
+Прочитайте [SECURITY.md](SECURITY.md), прежде чем менять что-либо из них.
 
-- **UI/API are bound to `127.0.0.1` by default.** Publishing them to your LAN
-  is an explicit opt-in (`UI_BIND=0.0.0.0`) and **requires** `API_TOKEN` —
-  [interface exposure](SECURITY.md#сетевая-экспозиция-интерфейса-безопасный-дефолт-и-осознанный-опт-ин).
-- **The proxy is bound to `127.0.0.1`.** If you republish port `8887` (e.g.
-  for mobile testing), you create an unauthenticated proxy on your network.
-  `MITM_BLOCK_GLOBAL=true` (default) blocks clients from *public* IPs only —
-  devices from private LAN ranges are **not** blocked —
-  [open proxy warning + mobile testing checklist](SECURITY.md#открытый-прокси-предупреждение).
-- **Captured traffic is stored in plaintext** in PostgreSQL (full JSON bodies,
-  including cookies/tokens of matched targets) —
-  [data storage](SECURITY.md#хранение-данных-открытый-текст-в-postgresql).
-- **The CA certificate is unique per machine** — never commit it —
-  [CA lifecycle](SECURITY.md#жизненный-цикл-ca-сертификата).
-- Vulnerability reports: [SECURITY.md](SECURITY.md#сообщение-об-уязвимостях).
+- **UI/API по умолчанию привязаны к `127.0.0.1`.** Публикация в вашу локальную
+  сеть — явный opt-in (`UI_BIND=0.0.0.0`) и **требует** `API_TOKEN` —
+  [экспозиция интерфейса](SECURITY.md#сетевая-экспозиция-интерфейса-безопасный-дефолт-и-осознанный-опт-ин).
+- **Прокси привязан к `127.0.0.1`.** Если вы опубликуете порт `8887` (например,
+  для тестирования с телефона), вы получите неаутентифицированный прокси в сети.
+  `MITM_BLOCK_GLOBAL=true` (по умолчанию) блокирует только клиентов из
+  *публичных* IP-диапазонов — устройства из приватных подсетей **не**
+  блокируются — [предупреждение об открытом прокси + чек-лист мобильного
+  тестирования](SECURITY.md#открытый-прокси-предупреждение).
+- **Перехваченный трафик хранится в открытом виде** в PostgreSQL (полные
+  JSON-тела, включая cookies/токены совпавших целей) —
+  [хранение данных](SECURITY.md#хранение-данных-открытый-текст-в-postgresql).
+- **CA-сертификат уникален для каждой машины** — никогда не коммитьте его —
+  [жизненный цикл CA](SECURITY.md#жизненный-цикл-ca-сертификата).
+- Сообщения об уязвимостях: [SECURITY.md](SECURITY.md#сообщение-об-уязвимостях).
 
 ---
 
-## Platform Support
+## Поддержка платформ
 
-| Platform | Status | Notes |
+| Платформа | Статус | Примечания |
 |---|---|---|
-| macOS | ✅ Verified | Full path tested, incl. `./launch-chrome.sh` and CA trust |
-| Linux | ✅ Verified | Full path tested; `./launch-chrome.sh` auto-detects Chrome/Chromium |
-| Windows | 🟡 Script included, unverified | Containers run via Docker Desktop + WSL2; `.\launch-chrome.ps1` (PowerShell) mirrors `launch-chrome.sh`. Not tested on a live machine yet — feedback welcome! See [Запуск на Windows](#запуск-на-windows) |
+| macOS | ✅ Проверено | Полный путь протестирован, включая `./launch-chrome.sh` и доверие CA |
+| Linux | ✅ Проверено | Полный путь протестирован; `./launch-chrome.sh` сам определяет Chrome/Chromium |
+| Windows | 🟡 Скрипт приложен, не проверено | Контейнеры запускаются через Docker Desktop + WSL2; `.\launch-chrome.ps1` (PowerShell) повторяет `launch-chrome.sh`. На живой машине пока не тестировалось — отзывы приветствуются! См. [Запуск на Windows](#запуск-на-windows) |
 
 ---
 
-## 🇷🇺 Полная документация на русском
+## Полное руководство
 
-Ниже — полное руководство на русском языке: как это работает, установка,
+Ниже — подробное руководство: как это работает, установка,
 полный сценарий использования, цели и типы правил, сценарии, диагностика
 проблем, управление CA-сертификатом, переменные окружения и безопасность.
 
@@ -327,7 +324,7 @@ Windows), либо средствами .NET в **PowerShell 7** (`pwsh`); ес�
 `MITM_CONTAINER`, `WSI_CHROME_PROFILE`, `CHROME`.
 
 > ⚠️ Скрипт пока **не проверен на живом стенде** авторами (см.
-> [матрицу платформ](#platform-support)). Если что-то пошло не так — откройте
+> [матрицу платформ](#поддержка-платформ)). Если что-то пошло не так — откройте
 > issue, либо воспользуйтесь ручным способом: запустите Chrome с флагом
 > `--proxy-server="http://127.0.0.1:8887"` и импортируйте `mitmproxy-ca-cert.pem`
 > в «Доверенные корневые центры сертификации» (`certlm.msc`).
