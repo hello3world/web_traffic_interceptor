@@ -86,6 +86,9 @@ export function toast(msg, kind = "ok") {
     ok: "border-emerald-500/50 text-emerald-300",
     err: "border-red-500/50 text-red-300",
     info: "border-sky-500/50 text-sky-300",
+    // warn — янтарный: предупреждение о поведении системы, не ошибка
+    // (уведомления о пересечениях целей, требования §5.1/A6).
+    warn: "border-amber-500/50 text-amber-300",
   };
   const tEl = el("div", `bg-panel border ${colors[kind]} rounded-md px-4 py-2 text-sm shadow-lg fade-in`, esc(msg));
   $("#toasts").appendChild(tEl);

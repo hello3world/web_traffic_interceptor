@@ -4,6 +4,37 @@ import { state } from "./state.js";
 import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget, skeletonRows } from "./utils.js";
+import { detectConflicts, buildConflictToast, buildConflictTooltip } from "./conflicts.js";
+
+// ---------------------------------------------------------------------------
+// Уведомления о пересечениях целей (warn-only, требования §4–§5)
+// ---------------------------------------------------------------------------
+// Карта socket → список конфликтов. AC-23: сбой детекции не блокирует действие
+// пользователя — логируем в console и возвращаем пустую карту (badge/toast не
+// показываются).
+function conflictsMapOf(targets) {
+  try {
+    return detectConflicts(targets);
+  } catch (e) {
+    console.error("Детекция пересечений целей не выполнена:", e);
+    return {};
+  }
+}
+
+// Ситуативный toast после успешного действия (T1/T2/T3). trigger ∈
+// {created, enabled, edited}; targets — список целей с уже применённым
+// изменением. Вызывается строго после успешного ответа API (§4.1, AC-22);
+// любое исключение глушится (AC-23).
+export function notifyTargetConflicts(trigger, socket, targets) {
+  try {
+    const conflicts = conflictsMapOf(targets)[socket];
+    if (!conflicts || !conflicts.length) return;
+    const msg = buildConflictToast(t, trigger, socket, conflicts);
+    if (msg) toast(msg, "warn");
+  } catch (e) {
+    console.error("Уведомление о пересечении целей не показано:", e);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Загрузка целей (settings) и заполнение выпадающих списков
@@ -42,13 +73,27 @@ export function fillTargetSelects() {
 // ---------------------------------------------------------------------------
 // Вкладка «Цели»: строка таблицы цели (управление настройками)
 // ---------------------------------------------------------------------------
-export function targetRow(setting, rules) {
+export function targetRow(setting, rules, conflicts = []) {
   const socket = setting.socket;
   const kind = setting.kind || "ws";
   const isEnabled = !!setting.enabled;
   const badge = nameBadge(socket);
   const kindCls = KIND_BADGE[kind] || KIND_BADGE.ws;
   const tr = el("tr", "border-b border-edge/50 hover:bg-panel2/30 transition-colors");
+
+  // Постоянный warning-badge (T4, §5.2): янтарный маркер с числом конфликтов
+  // и многострочным tooltip (нативный title). Только для включённых целей
+  // (AC-19); сбой построения текста не должен ломать рендер строки (AC-23).
+  let conflictBadge = "";
+  if (isEnabled && conflicts.length) {
+    try {
+      const tip = buildConflictTooltip(t, conflicts);
+      const count = conflicts.length > 1 ? ` ${conflicts.length}` : "";
+      conflictBadge = `<span class="px-1.5 py-0.5 rounded border text-[10px] font-medium bg-amber-500/15 text-amber-300 border-amber-500/40 align-middle ml-1 whitespace-nowrap" title="${esc(tip)}">${esc(t("targets.conflict.badge"))}${count}</span>`;
+    } catch (e) {
+      console.error("Badge пересечений не отрисован:", e);
+    }
+  }
 
   const methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
 
@@ -59,6 +104,7 @@ export function targetRow(setting, rules) {
     <td class="px-3 py-2.5 align-top">
       <span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
       ${isDemoTarget(socket) ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-medium ${DEMO_BADGE} align-middle ml-1">${esc(t("demo.badge"))}</span>` : ""}
+      ${conflictBadge}
       ${!isEnabled ? `<div class="text-[10px] text-amber-300/80 mt-1">${esc(t("rules.subOffTag"))}</div>` : ""}
     </td>
     <td class="px-3 py-2.5 align-top">
@@ -110,6 +156,10 @@ export function targetRow(setting, rules) {
         body: JSON.stringify(body),
       });
       toast(t("rules.settingsSaved", { name: socket }));
+      // T2: warn-toast о пересечениях после успешного сохранения (AC-12…AC-15).
+      // state.targets ещё не обновлён — подставляем сохранённые значения в копию.
+      notifyTargetConflicts("edited", socket, state.targets.map((x) =>
+        x.socket === socket ? { ...x, url_match, method: kind === "http" ? body.method : x.method } : x));
       loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
@@ -130,6 +180,12 @@ export function targetRow(setting, rules) {
         ? t("rules.subDisabled", { name: socket })
         : t("rules.subEnabled", { name: socket }),
         isEnabled ? "info" : "ok");
+      // T3: warn-toast только при включении цели (AC-10); при выключении —
+      // молча, конфликт исчезнет и badge пропадёт при следующем рендере (T5/AC-11).
+      if (!isEnabled) {
+        notifyTargetConflicts("enabled", socket, state.targets.map((x) =>
+          x.socket === socket ? { ...x, enabled: true } : x));
+      }
       loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
@@ -184,9 +240,12 @@ export async function loadTargetsView() {
       <th class="px-3 py-2.5 font-medium whitespace-nowrap">${esc(t("targets.colActions"))}</th>
     </tr>`;
     const tbody = el("tbody");
+    // T4: детекция пересечений по загруженным целям — badge в каждой строке
+    // считается один раз на всю таблицу.
+    const cmap = conflictsMapOf(state.targets);
     for (const tgt of state.targets) {
       const tgtRules = rules.filter((r) => r.socket === tgt.socket);
-      tbody.appendChild(targetRow(tgt, tgtRules));
+      tbody.appendChild(targetRow(tgt, tgtRules, cmap[tgt.socket] || []));
     }
     table.appendChild(thead);
     table.appendChild(tbody);

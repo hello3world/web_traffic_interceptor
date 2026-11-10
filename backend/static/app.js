@@ -10,7 +10,7 @@ import {
 import { renderTrafficRail, renderLogs, loadInitialLogs, connectWS, relativeTime } from "./modules/traffic.js";
 import { loadScenariosView, openScenarioEditor } from "./modules/scenarios.js";
 import { loadRules, renderRulesForSocket, loadRuleMessage, ruleMsgGenerate, ruleMsgBody, createBodyRule } from "./modules/rules.js";
-import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow } from "./modules/targets.js";
+import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow, notifyTargetConflicts } from "./modules/targets.js";
 import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount } from "./modules/templates.js";
 
 // ---------------------------------------------------------------------------
@@ -221,6 +221,11 @@ function init() {
       $("#newTargetForm").classList.add("hidden");
       state.ruleSocket = socket;
       toast(t("rules.targetCreated", { name: socket }));
+      // T1: warn-toast, если новая цель пересекается с существующими (AC-1…AC-8).
+      // Строго после успешного POST (AC-22); state.targets ещё без новой цели —
+      // добавляем её в копию списка для детекции.
+      notifyTargetConflicts("created", socket,
+        [...state.targets, { socket, url_match, enabled: true, kind, method }]);
       loadTargetsView();
     } catch (e) {
       toast(e.message, "err");
