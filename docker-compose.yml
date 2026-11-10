@@ -7,7 +7,9 @@ services:
       - POSTGRES_USER=app
       - POSTGRES_PASSWORD=app_secret
     ports:
-      - "127.0.0.1:${PG_PORT:-5432}:5432"
+      # Хост-порт по умолчанию 5555 (не стандартный 5432), чтобы не конфликтовать
+      # с локальным PostgreSQL или другими контейнерами. Переопределяется: PG_PORT=...
+      - "127.0.0.1:${PG_PORT:-5555}:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
     healthcheck:
