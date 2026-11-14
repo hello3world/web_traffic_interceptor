@@ -28,8 +28,13 @@ import pytest_asyncio
 # ---------------------------------------------------------------------------
 # Константы защиты (TASK-002)
 # ---------------------------------------------------------------------------
+# Хост-порт PostgreSQL. docker-compose.yml публикует 5432 контейнера на
+# ``${PG_PORT:-5555}`` (см. также .env.example), поэтому дефолт берётся из той же
+# переменной и совпадает с compose: ``make test`` работает после ``make up`` без
+# явного DATABASE_URL. Явный DATABASE_URL всегда имеет приоритет (см. ниже).
+DEFAULT_PG_PORT = os.environ.get("PG_PORT") or "5555"
 # Дефолтный тестовый DSN: отдельная база app_test, никогда не боевая ``app``.
-DEFAULT_TEST_DSN = "postgresql://app:app_secret@localhost:5432/app_test"
+DEFAULT_TEST_DSN = f"postgresql://app:app_secret@localhost:{DEFAULT_PG_PORT}/app_test"
 # Обязательный суффикс имени тестовой базы.
 TEST_DB_SUFFIX = "_test"
 # Маркер-таблица: её наличие — доказательство, что БД подготовлена набором.
@@ -165,7 +170,7 @@ def pytest_configure(config: pytest.Config) -> None:
             f"Имя тестовой базы должно заканчиваться на «{TEST_DB_SUFFIX}».\n"
             "Готовая команда:\n"
             "    TESTING=1 DATABASE_URL="
-            f"postgresql://app:app_secret@localhost:5432/app{TEST_DB_SUFFIX} pytest"
+            f"postgresql://app:app_secret@localhost:{DEFAULT_PG_PORT}/app{TEST_DB_SUFFIX} pytest"
         )
 
     try:

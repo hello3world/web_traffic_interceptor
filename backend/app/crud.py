@@ -338,7 +338,8 @@ async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[
             raise SectionOrderInvalidError()
         await conn.execute("UPDATE sections SET order_index = -id - 1")
         await conn.executemany(
-            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(
+                enumerate(order))
         )
     return await list_sections(pool)
 
@@ -355,7 +356,8 @@ async def _compact_order_index(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE sections SET order_index = -id - 1")
     # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(
+            enumerate(ids))
     )
 
 
