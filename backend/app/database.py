@@ -146,7 +146,38 @@ CREATE INDEX IF NOT EXISTS idx_scenario_rules_scenario
     ON scenario_rules(scenario_id, order_index);
 """,
     ),
-    # будущие фазы добавляют (2, ...), (3, ...) — только append,
+    (
+        2,
+        "sections",
+        """
+-- Миграция 002: секции целей (группировка, FR-S-1…FR-S-3)
+CREATE TABLE IF NOT EXISTS sections (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    order_index INTEGER NOT NULL DEFAULT 0,   -- серверный ручной порядок (PD-04, BR-15)
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+-- Уникальность имени без учёта регистра после trim (BR-10, FR-S-6.3, AC-6).
+-- Выражение иммутабельно: lower() и btrim(text) — IMMUTABLE в PostgreSQL.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sections_name_lower
+    ON sections (lower(btrim(name)));
+
+-- Уникальность позиции: порядок секций без дублей (BR-22, AC-12). См. TSM-010.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sections_order
+    ON sections (order_index);
+
+-- Привязка цели к секции. ON DELETE SET NULL — удаление секции ОСВОБОЖДАЕТ
+-- цели, каскадное удаление целей запрещено (BR-3, PD-03, AC-10).
+ALTER TABLE settings
+    ADD COLUMN IF NOT EXISTS section_id INTEGER
+        REFERENCES sections(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_settings_section
+    ON settings (section_id);
+""",
+    ),
+    # будущие фазы добавляют (3, ...) — только append,
     # никогда правка применённых
 ]
 

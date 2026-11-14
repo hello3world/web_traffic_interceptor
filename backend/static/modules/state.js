@@ -18,6 +18,15 @@ export const state = {
   targets: [],       // список целей (объекты settings)
   targetsByName: {}, // имя -> объект цели
   genAllFields: false, // режим генерации правил: false — только изменённые поля
+  // --- Фича «Секции целей, drag-and-drop, массовые действия, сортировка» ---
+  // Состав, типы и значения по умолчанию — нормативно: арх. §8.3, UX §15.3 п.1-7.
+  sections: [],        // [{id, name, order_index, created_at}] в серверном порядке
+  targetSelection: new Set(), // socket выбранных целей — единственный источник истины мультивыбора
+  targetsSort: { key: null, dir: "asc" }, // клиентская сортировка колонок (BR-16, PD-10)
+  targetDrafts: {},    // { [socket]: {url_match?, method?} } несохранённые inline-правки (И-9)
+  busySockets: new Set(), // socket целей с запросом в полёте — guard от повторных drop/change
+  massBusy: false,     // блокировка кнопок массовой панели на время операции (FR-M-18)
+  renamingSectionId: null, // id секции в режиме inline-переименования — для приоритета Esc
 };
 
 // Registry for tab render callbacks (set by app.js to avoid circular deps).
@@ -35,6 +44,10 @@ export function setTab(name) {
   if (name === "logs") name = "traffic";
   if (name === "messages") name = "templates";
   localStorage.setItem("wti_tab", name);
+  // Уход с вкладки «Цели» снимает мультивыбор (FR-M-6, PD-07; UX §15.3 п.8).
+  // targetDrafts намеренно НЕ очищается: черновики обязаны пережить переход
+  // туда-обратно (UX §15.3 п.9, И-9 п.5).
+  if (name !== "targets") state.targetSelection.clear();
   document.querySelectorAll(".tab-btn").forEach((b) => {
     const active = b.dataset.tab === name;
     b.classList.toggle("bg-panel2", active);
@@ -56,7 +69,18 @@ export function setTab(name) {
 
 export function setWsStatus(connected) {
   state.wsConnected = connected;
-  $("#wsDot").className = `w-2.5 h-2.5 rounded-full ${connected ? "bg-emerald-500 animate-pulse" : "bg-red-500"}`;
-  $("#wsStatus").textContent = connected ? t("status.live") : t("status.reconnecting");
-  $("#wsStatus").className = connected ? "text-emerald-400" : "text-red-400";
+  const dot = $("#wsDot");
+  const label = $("#wsStatus");
+  dot.className = `w-2.5 h-2.5 rounded-full ${connected ? "bg-emerald-500 animate-pulse" : "bg-red-500"}`;
+  // Состояние канала объясняем подсказкой на точке, а не постоянной подписью в шапке.
+  dot.setAttribute("title", connected ? t("status.live") : t("status.reconnecting"));
+  if (connected) {
+    // Подключено — оставляем только зелёный индикатор, без текста (чище визуально).
+    label.textContent = "";
+    label.className = "hidden";
+  } else {
+    // Связь потеряна — подпись полезна: идёт автопереподключение.
+    label.textContent = t("status.reconnecting");
+    label.className = "text-red-400";
+  }
 }

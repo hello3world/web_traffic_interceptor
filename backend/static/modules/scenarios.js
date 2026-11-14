@@ -7,7 +7,7 @@ import { api } from "./api.js";
 import { t } from "./i18n.js";
 import {
   $, el, esc, toast, nameBadge, confirmDialog, prettyJSON, dirLabel, dirOptions,
-  KIND_BADGE, KIND_LABEL, skeletonRows,
+  KIND_BADGE, KIND_LABEL, skeletonRows, iconBtn,
 } from "./utils.js";
 import { loadTargets } from "./targets.js";
 import { ruleForm } from "./rules.js";
@@ -827,14 +827,6 @@ function draftRuleRow(rule, index, kind) {
   controls.append(upBtn, downBtn, editBtn, delBtn);
   row.appendChild(controls);
   return row;
-}
-
-function iconBtn(text, title, { disabled = false, cls = "text-slate-400 hover:text-slate-200" } = {}) {
-  const b = el("button", `w-7 text-center px-1 ${cls} disabled:opacity-40 disabled:cursor-not-allowed`, text);
-  b.type = "button";
-  b.title = title;
-  b.disabled = disabled;
-  return b;
 }
 
 // Описатель преобразования — тот же формат текста, что в ruleRow (rules.js).

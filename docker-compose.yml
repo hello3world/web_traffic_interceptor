@@ -39,6 +39,7 @@ services:
       - DEMO=${DEMO:-0}                   # демо-режим первого запуска: 1 = сид демо-цели + правила (идемпотентно)
     volumes:
       - ./INTERFACE.md:/app/INTERFACE.md:ro
+      - ./CHANGELOG.md:/app/CHANGELOG.md:ro   # журнал изменений + источник версии (/api/version, /api/changelog)
     depends_on:
       postgres:
         condition: service_healthy

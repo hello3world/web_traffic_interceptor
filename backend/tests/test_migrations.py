@@ -59,17 +59,30 @@ async def _create_scenario_rule(scenario_id: int, order_index: int = 0) -> int:
 class TestMigrationIdempotency:
     async def test_init_db_twice_is_safe_and_registry_not_duplicated(self):
         """Повторный вызов init_db() (дважды подряд) не падает и не
-        дублирует записи в schema_migrations."""
+        дублирует записи в schema_migrations.
+
+        ОБНОВЛЕНО в TASK-002 (К-3, PY-п.29): в MIGRATIONS добавлена версия 2
+        ``sections``, поэтому прежнее утверждение ``len(rows) == 1`` больше не
+        описывает действительность. Тест НЕ удалён и НЕ ослаблен: вместо
+        «ровно одна запись» проверяется нормативное «множество версий = {1, 2},
+        дублей нет, каждая версия встречается ровно один раз» плюс соответствие
+        версий именам миграций.
+        """
         # fresh_db уже выполнил init_db() один раз; два вызова ниже —
         # повторные применения поверх существующей схемы.
         await database.init_db()
         await database.init_db()
 
         conn = await database.get_db()
-        rows = await conn.fetch("SELECT version, name FROM schema_migrations")
-        assert len(rows) == 1
-        assert rows[0]["version"] == 1
-        assert rows[0]["name"] == "scenarios"
+        rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
+        versions = [row["version"] for row in rows]
+        # Множество версий ровно {1, 2}.
+        assert set(versions) == {1, 2}
+        # Дублей нет: каждая версия встречается ровно один раз.
+        assert len(versions) == len(set(versions))
+        assert versions == [1, 2]
+        # Имена миграций соответствуют версиям.
+        assert {row["version"]: row["name"] for row in rows} == {1: "scenarios", 2: "sections"}
 
 
 # --------------------------------------------------------------------------

@@ -51,6 +51,8 @@ class Setting(BaseModel):
     enabled: bool = True
     kind: Kind = "ws"
     method: str | None = None
+    # Привязка к секции; None = виртуальная группа «Без секции» (FR-S-2, FR-S-3).
+    section_id: int | None = None
 
 
 class SettingCreate(BaseModel):
@@ -61,6 +63,7 @@ class SettingCreate(BaseModel):
     enabled: bool = True
     kind: Kind = "ws"
     method: str | None = None
+    section_id: int | None = None
 
 
 class SettingUpdate(BaseModel):
@@ -68,6 +71,9 @@ class SettingUpdate(BaseModel):
     enabled: bool | None = None
     kind: Kind | None = None
     method: str | None = None
+    # Три состояния: поле отсутствует → не менять; null → снять привязку;
+    # int → привязать (BR-12). Реализуемо ТОЛЬКО через exclude_unset (§5.3).
+    section_id: int | None = None
 
 
 class LogIn(BaseModel):
@@ -193,3 +199,42 @@ class ScenarioListItem(BaseModel):
     rules_count: int
     created_at: str
     updated_at: str
+
+
+# --------------------------------------------------------------------------
+# Секции целей (MVP «Секции»: FR-S-1…FR-S-24, миграция 002, TSM-001)
+# --------------------------------------------------------------------------
+class Section(BaseModel):
+    """Секция — именованная группа целей (FR-S-1). Не влияет на перехват (BR-1)."""
+
+    id: int
+    name: str
+    order_index: int
+    created_at: str
+
+
+class SectionCreate(BaseModel):
+    """Запрос создания секции. Валидация имени — в crud.validate_section_name
+    (TSM-009): Field(min_length/max_length) дал бы массивный detail вместо
+    требуемого строкового (FR-S-7)."""
+
+    name: str
+
+
+class SectionRename(BaseModel):
+    """Запрос переименования секции (FR-S-10). Привязка целей сохраняется."""
+
+    name: str
+
+
+class SectionReorder(BaseModel):
+    """Полный список id всех секций в новом порядке (FR-S-13, PD-04)."""
+
+    order: list[int]
+
+
+class SectionDeleteResult(BaseModel):
+    """Результат удаления секции: released — число освобождённых целей (PD-03)."""
+
+    ok: bool
+    released: int

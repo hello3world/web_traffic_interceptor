@@ -2,6 +2,7 @@
 и сценариев."""
 
 import json
+import re
 
 import asyncpg
 
@@ -15,6 +16,9 @@ from .models import (
     ScenarioIn,
     ScenarioRuleIn,
     ScenarioStatus,
+    SectionCreate,
+    SectionRename,
+    SectionReorder,
     SettingCreate,
     SettingUpdate,
 )
@@ -43,6 +47,34 @@ class TargetHasScenariosError(Exception):
     """Удаление цели заблокировано: есть ссылающиеся сценарии (признак 409)."""
 
     def __init__(self, message: str = "target has scenarios"):
+        super().__init__(message)
+
+
+class SectionNameInvalidError(Exception):
+    """Имя секции не прошло нормализацию/валидацию (признак для HTTP 422)."""
+
+    def __init__(self, message: str = "section name is invalid"):
+        super().__init__(message)
+
+
+class SectionNameConflictError(Exception):
+    """Дубль имени секции без учёта регистра после trim (признак для HTTP 409)."""
+
+    def __init__(self, message: str = "section name already exists"):
+        super().__init__(message)
+
+
+class SectionNotFoundError(Exception):
+    """Секция не найдена: 404 как ресурс пути, 422 как ссылка в теле (BR-12)."""
+
+    def __init__(self, message: str = "section not found"):
+        super().__init__(message)
+
+
+class SectionOrderInvalidError(Exception):
+    """Переданный порядок не является перестановкой id существующих секций (422)."""
+
+    def __init__(self, message: str = "invalid section order"):
         super().__init__(message)
 
 
@@ -111,15 +143,20 @@ async def list_settings(pool: asyncpg.Pool) -> list[dict]:
 
 
 async def create_setting(pool: asyncpg.Pool, s: SettingCreate) -> dict:
-    await pool.execute(
-        """INSERT INTO settings (socket, url_match, enabled, kind, method)
-           VALUES ($1, $2, $3, $4, $5)""",
-        s.socket,
-        s.url_match,
-        s.enabled,
-        s.kind,
-        s.method,
-    )
+    try:
+        await pool.execute(
+            """INSERT INTO settings (socket, url_match, enabled, kind, method, section_id)
+               VALUES ($1, $2, $3, $4, $5, $6)""",
+            s.socket,
+            s.url_match,
+            s.enabled,
+            s.kind,
+            s.method,
+            s.section_id,
+        )
+    except asyncpg.ForeignKeyViolationError as exc:
+        # section_id ссылается на несуществующую секцию (BR-12, PD-23).
+        raise SectionNotFoundError() from exc
     row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", s.socket)
     assert row is not None
     return row_to_dict(row)
@@ -155,17 +192,171 @@ async def delete_setting(pool: asyncpg.Pool, socket: str) -> bool:
 async def update_setting(pool: asyncpg.Pool, socket: str, patch: SettingUpdate) -> dict | None:
     fields = patch.model_dump(exclude_unset=True)
     if fields:
-        parts = []
-        values = []
+        parts: list[str] = []
+        values: list = []
         for i, (k, v) in enumerate(fields.items(), start=1):
             parts.append(f"{k} = ${i}")
             values.append(v)
         idx = len(values) + 1
         values.append(socket)
         assignments = ", ".join(parts)
-        await pool.execute(f"UPDATE settings SET {assignments} WHERE socket = ${idx}", *values)
+        try:
+            await pool.execute(f"UPDATE settings SET {assignments} WHERE socket = ${idx}", *values)
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise SectionNotFoundError() from exc
     row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", socket)
     return row_to_dict(row) if row else None
+
+
+# --------------------------------------------------------------------------
+# SECTIONS (секции целей: миграция 002, FR-S-6…FR-S-13, FR-S-22…FR-S-24)
+# --------------------------------------------------------------------------
+# --- Секции (миграция 002, TSM-001/TSM-009/TSM-010) ---
+SECTION_NAME_MAX = 60  # кодовых точек Unicode (FR-S-6.2, PD-02)
+_SECTION_ORDER_MAX = 1000  # защитная граница длины order (PD-13: ≤ 20 секций)
+_SECTION_NAME_INDEX = "uq_sections_name_lower"
+_SECTION_ORDER_INDEX = "uq_sections_order"
+# Бюджет ретрая на гонку order_index (TSM-010, Р-34). Каждый раунд гарантирует
+# победу ровно одного INSERT: uq_sections_order сериализует конкурентов, поэтому
+# K одновременных созданий сходятся за K попыток. 8 — нормативный предел
+# клиентской конкурентности allSettledLimited(tasks, 8) (03 §8.7), выведенный из
+# asyncpg max_size=10; значение 2 не покрывало даже нормативный PY-п.12 (5 клиентов).
+_SECTION_INSERT_ATTEMPTS = 8
+# PostgreSQL не хранит U+0000; C0/DEL ломают рендер и toast (К-5).
+_SECTION_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def normalize_section_name(raw: str) -> str:
+    """Нормализация имени секции: удаление пробельных символов по краям.
+
+    Python ``str.strip()`` убирает все Unicode-пробелы (включая U+00A0,
+    U+2028), тогда как SQL ``btrim(name)`` — только ASCII-пробел. Расхождение
+    снимается тем, что в БД ВСЕГДА пишется уже strip-нутое значение: выражение
+    ``lower(btrim(name))`` для такого значения равно ``lower(name)``.
+    """
+    return raw.strip()
+
+
+def validate_section_name(raw: str) -> str:
+    """Нормализовать и проверить имя секции. Возвращает нормализованное имя.
+
+    Поднимает SectionNameInvalidError (признак 422) если:
+      * после strip длина 0 или > SECTION_NAME_MAX кодовых точек;
+      * имя содержит управляющие символы C0/DEL/U+0000 (К-5).
+    Уникальность без учёта регистра здесь НЕ проверяется — это состояние БД,
+    её гарантирует uq_sections_name_lower (BR-10).
+    """
+    name = normalize_section_name(raw)
+    if not name or len(name) > SECTION_NAME_MAX:
+        raise SectionNameInvalidError()
+    if _SECTION_CONTROL_RE.search(name):
+        raise SectionNameInvalidError()
+    return name
+
+
+async def list_sections(pool: asyncpg.Pool) -> list[dict]:
+    """Список секций: ORDER BY order_index, id (FR-S-12)."""
+    rows = await pool.fetch("SELECT * FROM sections ORDER BY order_index, id")
+    return [row_to_dict(r) for r in rows]
+
+
+async def create_section(pool: asyncpg.Pool, payload: SectionCreate) -> dict:
+    """Создать секцию в конце списка (FR-S-8). Возвращает созданную строку."""
+    name = validate_section_name(payload.name)
+    for attempt in range(_SECTION_INSERT_ATTEMPTS):
+        try:
+            row = await pool.fetchrow(
+                """INSERT INTO sections (name, order_index)
+                   VALUES ($1, COALESCE((SELECT MAX(order_index) FROM sections), -1) + 1)
+                   RETURNING *""",
+                name,
+            )
+        except asyncpg.UniqueViolationError as exc:
+            if exc.constraint_name == _SECTION_NAME_INDEX:
+                raise SectionNameConflictError() from exc
+            if (
+                exc.constraint_name == _SECTION_ORDER_INDEX
+                and attempt + 1 < _SECTION_INSERT_ATTEMPTS
+            ):
+                # Гонка: параллельный create_section занял тот же order_index.
+                continue
+            raise
+        assert row is not None
+        return row_to_dict(row)
+    raise SectionNameInvalidError()  # недостижимо при _SECTION_INSERT_ATTEMPTS >= 1
+
+
+async def rename_section(pool: asyncpg.Pool, section_id: int, payload: SectionRename) -> dict:
+    """Переименовать секцию. Поднимает SectionNotFoundError / SectionName*Error."""
+    name = await pool.fetchval("SELECT name FROM sections WHERE id = $1", section_id)
+    if name is None:
+        raise SectionNotFoundError()
+    new_name = validate_section_name(payload.name)
+    try:
+        row = await pool.fetchrow(
+            "UPDATE sections SET name = $1 WHERE id = $2 RETURNING *", new_name, section_id
+        )
+    except asyncpg.UniqueViolationError as exc:
+        raise SectionNameConflictError() from exc
+    assert row is not None
+    return row_to_dict(row)
+
+
+async def delete_section(pool: asyncpg.Pool, section_id: int) -> int:
+    """Удалить секцию одной транзакцией; возвращает число освобождённых целей.
+
+    Поднимает SectionNotFoundError, если секции нет (транзакция откатывается).
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        released = await conn.fetchval(
+            "SELECT COUNT(*) FROM settings WHERE section_id = $1", section_id
+        )
+        result = await conn.execute("DELETE FROM sections WHERE id = $1", section_id)
+        if int(result.split()[-1]) == 0:
+            raise SectionNotFoundError()  # → rollback, COUNT не «протекает»
+        await _compact_order_index(conn)
+    return int(released)
+
+
+async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[dict]:
+    """Присвоить order_index по переданному списку одной транзакцией.
+
+    Возвращает полный список секций в новом порядке. Поднимает
+    SectionOrderInvalidError, если order не является перестановкой id.
+    """
+    order = payload.order
+    # AR-05: ТОЛЬКО верхняя граница (DoS-guard, §10.5). Пустота списка сама по себе
+    # ошибкой не является: при 0 секций [] — точная перестановка пустого множества (§4.4).
+    if len(order) > _SECTION_ORDER_MAX:
+        raise SectionOrderInvalidError()
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch("SELECT id FROM sections")
+        ids = {r["id"] for r in rows}
+        if len(order) != len(ids) or set(order) != ids:
+            # Дубли, чужой id, неполное покрытие, пустой список при N>0 — всё сюда (AC-24).
+            # Пустой список при N==0 сюда НЕ попадает: 0 == 0 и set() == set() → 200 [] (§4.4, AR-05).
+            raise SectionOrderInvalidError()
+        await conn.execute("UPDATE sections SET order_index = -id - 1")
+        await conn.executemany(
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
+        )
+    return await list_sections(pool)
+
+
+async def _compact_order_index(conn: asyncpg.Connection) -> None:
+    """Перенумеровать order_index в 0..N-1 по текущему порядку (FR-S-24)."""
+    rows = await conn.fetch("SELECT id FROM sections ORDER BY order_index, id")
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return
+    # Фаза 1: уводим все значения в отрицательную область, заведомо свободную.
+    # Без этого присваивание 0,1,2… «в лоб» задевает uq_sections_order на
+    # промежуточных шагах (напр. порядок [2,0,1] → UPDATE 2→0 конфликтует с существующим 0).
+    await conn.execute("UPDATE sections SET order_index = -id - 1")
+    # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
+    await conn.executemany(
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
+    )
 
 
 # --------------------------------------------------------------------------

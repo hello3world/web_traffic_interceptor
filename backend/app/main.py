@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -20,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import database, demo
 from .routers import demo as demo_router
-from .routers import internal, logs, messages, rules, scenarios, settings
+from .routers import internal, logs, messages, rules, scenarios, sections, settings
 from .ws import ConnectionManager, manager  # noqa: F401 — backward-compat re-export
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,9 @@ CORS_ORIGINS = [
 # Демо-режим первого запуска (TASK-009): DEMO=1 сидит демо-цель + правило.
 DEMO_MODE = os.environ.get("DEMO", "").strip().lower() in {"1", "true", "yes", "on"}
 
-# Пути, не требующие аутентификации: healthcheck, справка, статика, WS.
+# Пути, не требующие аутентификации: healthcheck, справка, статика, WS,
+# а также публичные метаданные приложения (/api/version, /api/changelog) —
+# номер версии и журнал изменений не являются секретом (видны в шапке UI).
 # Примечание: /api/config намеренно НЕ входит в список — при заданном
 # API_TOKEN он отдаёт токен только аутентифицированным клиентам (безопасные
 # дефолты).
@@ -50,6 +53,8 @@ DEMO_MODE = os.environ.get("DEMO", "").strip().lower() in {"1", "true", "yes", "
 _AUTH_EXEMPT_PREFIXES = (
     "/api/health",
     "/api/help",
+    "/api/version",
+    "/api/changelog",
     "/api/demo/payload",
     "/static",
     "/ws",
@@ -178,6 +183,7 @@ app.include_router(settings.router)
 app.include_router(logs.router)
 app.include_router(messages.router)
 app.include_router(scenarios.router)
+app.include_router(sections.router)
 app.include_router(internal.router)
 app.include_router(demo_router.router)
 
@@ -250,6 +256,45 @@ async def help_interface():
     if not md_path.exists():
         raise HTTPException(404, "INTERFACE.md not found")
     return Response(md_path.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
+
+
+# --------------------------------------------------------------------------
+# Version / Changelog — публичные метаданные приложения
+# --------------------------------------------------------------------------
+# CHANGELOG.md — единый источник правды о версии: текущая версия = первый
+# (самый свежий) заголовок «## [x.y.z]». Файл живёт в корне репозитория; в
+# Docker монтируется в /app/CHANGELOG.md (см. docker-compose.yml), как и
+# INTERFACE.md. Ищем рядом с пакетом app/ и на уровень выше (корень репо).
+_APP_DIR = pathlib.Path(__file__).resolve().parent.parent  # backend/ (локально) или /app (Docker)
+_CHANGELOG_RE = re.compile(r"^##\s+\[?v?(\d+\.\d+\.\d+)\]?", re.MULTILINE)
+_FALLBACK_VERSION = "0.0.0"
+
+
+def _changelog_path() -> pathlib.Path | None:
+    """Возвращает путь к CHANGELOG.md или None, если файл не найден."""
+    for candidate in (_APP_DIR / "CHANGELOG.md", _APP_DIR.parent / "CHANGELOG.md"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+@app.get("/api/version")
+async def api_version():
+    """Текущая версия приложения — парсится из свежего заголовка CHANGELOG.md."""
+    path = _changelog_path()
+    if path is None:
+        return {"version": _FALLBACK_VERSION}
+    match = _CHANGELOG_RE.search(path.read_text(encoding="utf-8"))
+    return {"version": match.group(1) if match else _FALLBACK_VERSION}
+
+
+@app.get("/api/changelog")
+async def api_changelog():
+    """Отдаёт CHANGELOG.md целиком — для модалки журнала изменений в UI."""
+    path = _changelog_path()
+    if path is None:
+        raise HTTPException(404, "CHANGELOG.md not found")
+    return Response(path.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
 
 
 @app.get("/favicon.ico")

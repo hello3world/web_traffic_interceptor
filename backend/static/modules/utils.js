@@ -46,6 +46,22 @@ export function cssEsc(s) {
   return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
 }
 
+// Кнопка-глиф (↑ ↓ ✎ ✕ + ✓) для строк таблиц и панелей.
+// Единственная на весь проект: перенесена из scenarios.js, чтобы все модули фичи
+// использовали одни и те же классы (UX §15.4 п.1, P6; арх. §8.1, И-9 п.5).
+// Label передаётся ЯВНЫМ параметром и t() здесь НЕ вызывается: utils.js не
+// импортирует i18n.js и работает с имплицитным глобальным `t` (долг Д-8).
+export function iconBtn(text, title, { disabled = false, cls = "text-slate-400 hover:text-slate-200", ariaLabel = null } = {}) {
+  const b = el("button", `w-7 text-center px-1 ${cls} disabled:opacity-40 disabled:cursor-not-allowed`, text);
+  b.type = "button";
+  b.title = title;
+  // `title` не является надёжным доступным именем (UX §12.2.1) → дублируем
+  // его в aria-label; опция ariaLabel позволяет задать отдельный текст.
+  b.setAttribute("aria-label", ariaLabel || title);
+  b.disabled = disabled;
+  return b;
+}
+
 // ---------------------------------------------------------------------------
 // Badge / label helpers
 // ---------------------------------------------------------------------------
@@ -98,6 +114,10 @@ export function toast(msg, kind = "ok") {
 // Кастомный confirm-диалог (вместо нативного browser confirm).
 export function confirmDialog(message) {
   return new Promise((resolve) => {
+    // Запоминаем, кто вызвал диалог, чтобы вернуть ему фокус после закрытия
+    // (AC-87, NFR-4, И-9 п.6; минимальный diff — арх. §8.8). Без этого фокус
+    // проваливается в <body>. Сигнатура и порядок вызовов не меняются.
+    const previouslyFocused = document.activeElement;
     const overlay = $("#confirmOverlay");
     const msgEl = $("#confirmMsg");
     const okBtn = $("#confirmOk");
@@ -109,6 +129,9 @@ export function confirmDialog(message) {
       okBtn.onclick = null;
       cancelBtn.onclick = null;
       overlay.onclick = null;
+      // Фокус возвращается только если вызвавший элемент всё ещё в DOM;
+      // если он удалён (isConnected === false) — фокус не трогаем.
+      if (previouslyFocused && previouslyFocused.isConnected) previouslyFocused.focus();
       resolve(result);
     };
     okBtn.onclick = () => cleanup(true);

@@ -40,8 +40,19 @@ MAINTENANCE_DB = "postgres"
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Порядок очистки таблиц с учётом FK: дети раньше родителей (арх. §14.2):
-# scenario_rules → scenarios → rules → logs → settings → messages.
-CLEANUP_TABLES = ("scenario_rules", "scenarios", "rules", "logs", "settings", "messages")
+# scenario_rules → scenarios → rules → logs → settings → sections → messages.
+# ``sections`` стоит ПОСЛЕ ``settings``: settings.section_id ссылается на
+# sections.id, значит settings — дочь, а sections — родитель; иначе DELETE
+# упадёт на FK (PY-п.30).
+CLEANUP_TABLES = (
+    "scenario_rules",
+    "scenarios",
+    "rules",
+    "logs",
+    "settings",
+    "sections",
+    "messages",
+)
 
 # Безопасный DSN помещаем в окружение ДО импорта модулей приложения:
 # app.database читает DATABASE_URL при импорте. Без этого дефолтом остался бы

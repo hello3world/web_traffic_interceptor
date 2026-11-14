@@ -10,8 +10,11 @@ import {
 import { renderTrafficRail, renderLogs, loadInitialLogs, connectWS, relativeTime } from "./modules/traffic.js";
 import { loadScenariosView, openScenarioEditor } from "./modules/scenarios.js";
 import { loadRules, renderRulesForSocket, loadRuleMessage, ruleMsgGenerate, ruleMsgBody, createBodyRule } from "./modules/rules.js";
-import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow, notifyTargetConflicts } from "./modules/targets.js";
+import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow, notifyTargetConflicts,
+  toggleSectionForm, closeSectionForm, submitSectionForm, updateSectionNameCounter,
+  isSectionRenameActive, cancelSectionRename, syncNewTargetSectionField } from "./modules/targets.js";
 import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount } from "./modules/templates.js";
+import { initChangelog, loadVersionBadge, closeChangelog, isChangelogOpen } from "./modules/changelog.js";
 
 // ---------------------------------------------------------------------------
 // Expose cross-module functions on window (for onclick handlers & inter-module calls)
@@ -90,11 +93,21 @@ function init() {
   const langBtn = $("#langToggle");
   if (langBtn) langBtn.addEventListener("click", toggleLang);
 
+  // Значок версии в шапке + модалка журнала изменений (CHANGELOG.md).
+  initChangelog();
+  loadVersionBadge();
+
   // Перерисовать динамический контент после смены языка.
   window.__onLangChange = () => {
     if (state.wsConnected !== null) setWsStatus(state.wsConnected);
     $("#btnPause").innerHTML = state.paused ? t("logs.resume") : t("logs.pause");
     renderLogs();
+    // Форма секции — статическая разметка, поэтому её aria-label и title
+    // счётчика переводятся здесь: applyStaticI18n() покрывает только
+    // data-i18n / -ph / -title, а title счётчика параметрический (Р-49).
+    const nsForm = $("#newSectionForm");
+    if (nsForm) nsForm.setAttribute("aria-label", t("targets.section.formTitle"));
+    updateSectionNameCounter();
     const active = localStorage.getItem("wti_tab") || "traffic";
     if (active === "traffic") renderTrafficRail();
     if (active === "scenarios") loadScenariosView();
@@ -195,7 +208,12 @@ function init() {
 
   // Форма добавления цели
   $("#btnNewTarget").addEventListener("click", () => {
+    // PD-18 → норма (UX §4.1, §15.2 п.2): две inline-формы не открыты одновременно.
+    $("#newSectionForm").classList.add("hidden");
     $("#newTargetForm").classList.toggle("hidden");
+    // §15.2 п.7: опции «Секция» и видимость #ntSectionWrap пересчитываются при
+    // КАЖДОМ открытии формы, а не только при загрузке страницы.
+    syncNewTargetSectionField();
   });
   $("#ntKind").addEventListener("change", (e) => {
     $("#ntMethodWrap").classList.toggle("hidden", e.target.value !== "http");
@@ -210,14 +228,19 @@ function init() {
       toast(t("rules.enterNameUrl"), "err");
       return;
     }
+    // FR-S-16/FR-S-17 (§15.2 п.6): цель создаётся сразу в выбранной секции.
+    // Пустое значение — ЯВНЫЙ null («Без секции»), а не отсутствие поля.
+    const sectionSel = $("#ntSection");
+    const sectionId = sectionSel && sectionSel.value !== "" ? Number(sectionSel.value) : null;
     try {
       const { api } = await import("./modules/api.js");
       await api("/api/settings", {
         method: "POST",
-        body: JSON.stringify({ socket, url_match, enabled: true, kind, method }),
+        body: JSON.stringify({ socket, url_match, enabled: true, kind, method, section_id: sectionId }),
       });
       $("#ntName").value = "";
       $("#ntUrl").value = "";
+      if (sectionSel) sectionSel.value = "";
       $("#newTargetForm").classList.add("hidden");
       state.ruleSocket = socket;
       toast(t("rules.targetCreated", { name: socket }));
@@ -232,6 +255,19 @@ function init() {
     }
   });
 
+  // Inline-форма создания секции (TASK-018, UX §4.1…§4.3, §15.2 п.1).
+  // Здесь ТОЛЬКО привязка событий к узлам формы: валидация, запрос, toast,
+  // перерисовка и возврат фокуса живут в targets.js (К-6, 03 §8.1).
+  $("#btnNewSection").addEventListener("click", toggleSectionForm);
+  $("#nsName").addEventListener("input", updateSectionNameCounter);
+  // Enter в поле имени = клик по «Создать секцию» (FR-S-5). Через .click(), а не
+  // прямым вызовом: disabled-кнопка в состоянии submitting клик игнорирует —
+  // это и есть guard FR-M-18.
+  $("#nsName").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("#nsAdd").click(); }
+  });
+  $("#nsAdd").addEventListener("click", () => { void submitSectionForm(); });
+
   // Горячие клавиши (X-8)
   document.addEventListener("keydown", (e) => {
     const tag = (e.target.tagName || "").toLowerCase();
@@ -243,12 +279,24 @@ function init() {
       if (search) search.focus();
     }
     if (e.key === "Escape") {
+      if (isChangelogOpen()) { closeChangelog(); return; }
       const ruleEd = $("#ruleMsgEditor");
       if (ruleEd && !ruleEd.classList.contains("hidden")) {
         ruleEd.classList.add("hidden");
         $("#ruleMsgSelect").value = "";
         return;
       }
+      // Нормативный приоритет Esc — UX §4.2, §15.2 п.3. Ветки (3) и (4)
+      // вставлены НИЖЕ isChangelogOpen() и ниже #ruleMsgEditor, ВЫШЕ
+      // #newTargetForm: AR-02/AR-03 запрещают менять существующие ветки.
+      // (3) режим inline-переименования секции — «более глубокое» состояние
+      //     (оно внутри таблицы), поэтому выход из него происходит первым.
+      //     Если фокус в самом поле, Esc гасится ещё на <table> (targets.js,
+      //     stopPropagation, §11.3) — эта ветка ловит Esc при фокусе вне поля.
+      if (isSectionRenameActive()) { cancelSectionRename(); return; }
+      // (4) inline-форма создания секции: скрыть + очистить + фокус на кнопку.
+      const nsFormEsc = $("#newSectionForm");
+      if (nsFormEsc && !nsFormEsc.classList.contains("hidden")) { closeSectionForm(); return; }
       const ntForm = $("#newTargetForm");
       if (ntForm && !ntForm.classList.contains("hidden")) {
         ntForm.classList.add("hidden");
@@ -261,6 +309,14 @@ function init() {
         const f = document.querySelector("#socketsPanel form");
         if (f) { e.preventDefault(); f.requestSubmit(); }
       } else if (activeTab === "targets") {
+        // Форма секции проверяется РАНЬШЕ формы цели (§15.2 п.4): они взаимно
+        // исключены (PD-18), но порядок гарантирует отправку нужной из них.
+        const nsForm = $("#newSectionForm");
+        if (nsForm && !nsForm.classList.contains("hidden")) {
+          e.preventDefault();
+          $("#nsAdd").click();
+          return;
+        }
         const ntForm = $("#newTargetForm");
         if (ntForm && !ntForm.classList.contains("hidden")) {
           e.preventDefault();
@@ -274,5 +330,19 @@ function init() {
   loadInitialLogs();
   connectWS();
 }
+
+// ---------------------------------------------------------------------------
+// CSS-переменная высоты шапки (--wti-header-h) — AR-01, арх. §8.4.1, UX §8.2
+// Шапка собрана с flex-wrap, её высота плавает ~65→110px. Sticky-панель массовых
+// действий (#targetsPanel .mass-panel) прилипает через top: var(--wti-header-h, 68px),
+// поэтому переменная обязана измеряться в JS и обновляться при resize.
+// Владелец переменной — document.documentElement (:root), не body и не #targetsPanel.
+// ---------------------------------------------------------------------------
+function setHeaderVar() {
+  const h = document.querySelector("header");
+  if (h) document.documentElement.style.setProperty("--wti-header-h", `${h.offsetHeight}px`);
+}
+setHeaderVar();
+window.addEventListener("resize", setHeaderVar);
 
 document.addEventListener("DOMContentLoaded", init);

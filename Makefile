@@ -5,7 +5,7 @@
 # Использование: make <target>
 # --------------------------------------------------------------------------
 
-.PHONY: up down build test lint format typecheck logs browser help ca-cert
+.PHONY: up down build test test-js lint format typecheck logs browser help ca-cert
 
 # Бинарники предпочитаем из .venv (ruff ставится бинарником; mypy/pytest
 # запускаем модулями через $(PY) — обёртки-шимы в .venv/bin могут иметь устаревший
@@ -48,6 +48,9 @@ ca-cert: ## Скопировать CA-сертификат из контейне
 
 test: ## Запустить тесты
 	cd backend && $(PY) -m pytest tests/ -v
+
+test-js: ## Запустить JS-тесты (node --test)
+	node --test backend/static/modules/*.test.mjs
 
 lint: ## Проверить код как в CI (ruff check + ruff format --check + mypy)
 	$(RUFF) check backend/app/ backend/tests/ mitmproxy/
