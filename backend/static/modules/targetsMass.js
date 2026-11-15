@@ -32,7 +32,7 @@ import { state } from "./state.js";
 import { api } from "./api.js";
 import { t, getLang } from "./i18n.js";
 import { $, el, esc, toast, confirmDialog } from "./utils.js";
-import { allSettledLimited, bucketMassResults, formatNames } from "./targetsCore.js";
+import { allSettledLimited, bucketMassResults, formatNames, countScenariosOf } from "./targetsCore.js";
 
 // Инжектированные зависимости представления (п.2 контракта). Имена совпадают с
 // именами функций `targets.js`, поэтому тела массовых операций перенесены
@@ -302,86 +302,48 @@ async function massToggle(action, sockets) {
 }
 
 /**
- * Массовое удаление с предпроверкой ADR-004 (UX §8.7.2—§8.7.4, FR-M-12…FR-M-16).
+ * Массовое удаление (UX §8.7.2—§8.7.4, FR-M-12…FR-M-16).
+ *
+ * R-Q3: удаление цели КАСКАДНО удаляет её сценарии, поэтому предпроверка
+ * ADR-004 («на цели есть сценарии → 409») упразднена: защищённых целей нет,
+ * удаляются ВСЕ выбранные, а confirm называет суммарное число сценариев.
  */
 async function massDelete(sockets) {
-  // Защищёнными считаются ВСЕ цели, на которые есть сценарии — активные И
-  // неактивные: статус не фильтруется (UX §8.7.2).
-  let guarded = [];
-  try {
-    const scenarios = await api("/api/scenarios");
-    const protectedSockets = new Set((scenarios || []).map((s) => s.socket));
-    guarded = sockets.filter((s) => protectedSockets.has(s));
-  } catch (e) {
-    // AC-57 / NFR-7: сбой предпроверки MUST NOT блокировать действие — k = 0,
-    // сервер остаётся источником истины и сам вернёт 409 (отчёт всё объяснит).
-    console.error("Предпроверка ADR-004 (сценарии) не выполнена:", e);
-    guarded = [];
-  }
-
-  const guardedSet = new Set(guarded);
-  const toDelete = sockets.filter((s) => !guardedSet.has(s));
   const n = sockets.length;
-  const k = guarded.length;
-  const m = toDelete.length;
-
-  // Ветка «все защищены» (UX §8.7.3): confirm НЕ открывается, запросы НЕ
-  // отправляются, выбор и панель сохраняются, кнопки разблокирует `finally`
-  // (AC-56).
-  if (m === 0) {
-    toast(t("targets.mass.deleteAllBlocked", { n }), "warn");
-    return;
-  }
-
-  // {r} — суммарное число правил УДАЛЯЕМЫХ целей по `state.rulesData`
-  // (FR-M-13 п.2, BR-5). Для ветки «часть защищена» — только m целей.
-  const deleteSet = new Set(toDelete);
-  const r = (state.rulesData || []).reduce(
-    (acc, x) => acc + (deleteSet.has(x.socket) ? 1 : 0), 0);
-
-  const confirmed = await confirmDialog(k === 0
-    ? t("targets.mass.deleteConfirm", { n, r })
-    : t("targets.mass.deleteConfirmBlocked", {
-      n, k, names: formatNames(guarded, t, getLang()), m, r,
-    }));
-  // AC-70: при отмене выбор сохраняется ВКЛЮЧАЯ защищённые цели.
+  // {s} — суммарное число сценариев удаляемых целей по `state.scenarios`
+  // (FR-M-13 п.2, BR-5). Статус НЕ фильтруется: каскад удаляет и активные.
+  const s = countScenariosOf(state.scenarios, sockets);
+  const confirmed = await confirmDialog(t("targets.mass.deleteConfirm", { n, s }));
+  // AC-70: при отмене выбор и панель сохраняются, кнопки разблокирует `finally`.
   if (!confirmed) return;
 
-  const results = await allSettledLimited(toDelete.map((s) => () =>
-    api(`/api/settings/${encodeURIComponent(s)}`, { method: "DELETE" })));
-  const buckets = bucketMassResults(toDelete, results);
+  // И-12: только `allSettledLimited` (параллелизм 8, арх. §8.7) — отказ одного
+  // запроса не прерывает остальные (FR-M-10 п.3, NFR-2).
+  const results = await allSettledLimited(sockets.map((sock) => () =>
+    api(`/api/settings/${encodeURIComponent(sock)}`, { method: "DELETE" })));
+  const buckets = bucketMassResults(sockets, results);
   const deleted = buckets.deleted;
-  const failed = buckets.failed;
-  // Цели, снятые с удаления предпроверкой, семантически принадлежат bucket
-  // `blocked` — текст `deletedBlocked` так и говорит: «Не удалено (на цель есть
-  // сценарии)» (UX §8.7.4, Р-44).
-  const blocked = buckets.blocked.concat(guarded);
+  // 409 на DELETE /api/settings больше не возвращается (R-Q3), но классификатор
+  // остаётся статусным: неожиданный 409 = «не удалось», как в massToggle (Р-43).
+  const failed = buckets.failed.concat(buckets.blocked);
 
-  // FR-M-13 п.6: pruning — `deleted` убираются из выбора, `blocked` и `failed`
-  // ОСТАЮТСЯ (PD-05: пользователь разбирается с ними, не собирая выбор заново).
-  for (const s of deleted) state.targetSelection.delete(s);
-  // Вкладка «Правила» не должна указывать на удалённую цель (паритет с
-  // одиночным удалением, handleDeleteTarget).
-  if (state.ruleSocket && deleteSet.has(state.ruleSocket)) state.ruleSocket = "";
+  // FR-M-13 п.6: pruning — `deleted` убираются из выбора, `failed` ОСТАЮТСЯ
+  // (PD-05: пользователь разбирается с ними, не собирая выбор заново).
+  for (const sock of deleted) state.targetSelection.delete(sock);
+  // Фильтр вкладки «Сценарии» не должен указывать на удалённую цель (паритет
+  // с одиночным удалением, handleDeleteTarget).
+  if (deleted.includes(state.scenFilterSocket)) state.scenFilterSocket = "";
 
   await loadTargetsView();
   syncSelectionUI();
 
-  // РОВНО ОДИН toast; приоритет веток: `failed > 0` → ВСЕГДА deletedFailed
-  // (ошибка сети важнее ожидаемого отказа, FR-M-15, UX §8.7.4).
+  // РОВНО ОДИН toast (BR-17, И-5): `failed > 0` → deletedFailed, иначе deletedAll.
   if (failed.length > 0) {
     toast(t("targets.mass.deletedFailed", {
       deleted: deleted.length,
       failed: failed.length,
       names: formatNames(failed, t, getLang()),
-      blocked: blocked.length,
     }), "err");
-  } else if (blocked.length > 0) {
-    toast(t("targets.mass.deletedBlocked", {
-      deleted: deleted.length,
-      blocked: blocked.length,
-      names: formatNames(blocked, t, getLang()),
-    }), "warn");
   } else {
     toast(t("targets.mass.deletedAll", { n: deleted.length }), "ok");
   }

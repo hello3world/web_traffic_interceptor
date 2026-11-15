@@ -14,6 +14,131 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.0.0] - 2026-11-14
+
+### Changed
+
+- **BREAKING — scenarios are the only substitution mechanism.** Standalone rules
+  are gone: every substitution rule now lives inside a scenario of a target.
+  The «Правила» tab, its rule list, detail panel and bulk actions were removed;
+  rules are created and edited only in the scenario editor (draft mode, applied
+  on «💾 Сохранить»). The target master switch (⏸/▶ on «Цели») is unchanged and
+  still disables all substitution for a target, including active scenarios.
+- **BREAKING — deleting a target is now CASCADE.** `DELETE /api/settings/{socket}`
+  removes the target together with **all** its scenarios and their rules (active
+  and inactive). The former `409 target has scenarios` guard is gone, both for
+  single and mass deletion. Confirmations now state how many scenarios will be
+  deleted («Вместе с ней удалится сценариев: N»).
+- **Targets table:** column «Правил» → «Сценариев» (counts scenarios, including
+  the base one; **not sortable**), row button «→ Правила» → «→ Сценарии» — it
+  opens the Scenarios tab **filtered by that target**.
+- **Deterministic merge order.** Base scenarios of a target apply first, user
+  scenarios on top of them; inside each group the scenario with the **lower id**
+  wins a slot conflict, inside a scenario the rule with the **higher order**
+  wins. The active-scenarios banner (≥2) now spells this order out.
+- **Match diagnostics attribution.** `match_count` / `last_match_at` are
+  incremented for **every enabled `set_path` rule whose path actually changed a
+  value** and for `set_body` when the body was replaced, across **all active
+  scenarios** of the target — even when the rule lost the slot conflict and its
+  value was overwritten. It reports “the rule matched”, not “the rule won”.
+  `direction` is ignored (1.x parity). `set_key` / `replace_value` still do not
+  increment counters: the engine reports changed paths and the `__body__` marker
+  only.
+- **Template generation writes into a scenario.** Both entry points are kept:
+  «+ из шаблона» inside the scenario editor (rules go into the open scenario;
+  a brand-new scenario is persisted first) and the «Шаблоны» tab with a new
+  scenario selector (empty value = the target's base scenario).
+- **`set_body` generation is an upsert.** «⬇ Заменить тело целиком» / «Сохранить
+  и заменить тело» now replaces the previous `set_body` of the same direction in
+  the same scenario instead of piling up duplicates. Regenerated rules start
+  with fresh counters.
+- Tooling: `ruff` 0.17 `SIM102` is ignored per-file for
+  `mitmproxy/engine/transformations.py` — the interception engine is frozen in
+  this release and was not reformatted.
+
+### Added
+
+- **Base scenario per target** — «Базовые правила · {target}» (`is_base=true`,
+  created `active`). It is the container for migrated standalone rules and the
+  default receiver of template generation. In the UI it is an ordinary scenario:
+  it can be renamed, deactivated, edited and deleted.
+- **Scenario editor upgrades:** per-rule diagnostics badges (`● N сопост.`,
+  `⚠ нет совпадений`, `активно`, `отключено`), the `перекрыто` badge, a conflict
+  banner with «Отключить перекрытые set_path», ↑/↓ reordering and the
+  «+ из шаблона» generation panel with the flat field editor.
+- **Scenarios tab target filter** («Цель:» / «Все цели») with a dedicated empty
+  state and a «Показать все цели» reset button.
+- **Templates tab scenario selector** next to the target selector, refreshed on
+  target change and after generation; disabled while no target is chosen.
+- `POST /api/messages/{id}/generate-rules?all=<bool>&scenario_id=<id>&mode=path|body`
+  → `{created, rules}`. Without `scenario_id` the target's base scenario is
+  found or created.
+- `scenario_rules.match_count` / `scenario_rules.last_match_at`. Whole-document
+  `PUT /api/scenarios/{id}` recreates rule rows but **restores counters** by the
+  identity key `(rule_type, match_key, match_value, direction)`.
+- Tests: `test_migration_003.py` (transfer, idempotency, orphan archive, DROP,
+  frozen 001/002), `test_internal_rules_equivalence.py` (payload equivalence
+  before/after plus the orphan-bucket delta), `test_consolidation.py` (counter
+  attribution, counter preservation on `PUT`, `ensure_base_scenario`, editor
+  render guard) and `rulesCore.test.mjs` (DOM-free draft logic, 8 cases).
+  Cascade deletion and template generation are covered in `test_api.py`,
+  `test_scenarios.py`, `test_migrations.py`, `test_sections.py` and
+  `test_integration.py`. Totals: 423 pytest (was 344), 62 `node --test` (was 53).
+
+### Removed
+
+- **BREAKING:** all `/api/rules*` endpoints — they now return `404`
+  (`backend/app/routers/rules.py` deleted).
+- **BREAKING:** the `rules` table, dropped by migration `003`. Rules without a
+  matching target are archived to `rules_orphaned_003` before the drop.
+- The «Правила» tab and `backend/static/modules/rules.js`; bulk actions on rules
+  (select all / enable / disable / delete) and the read-only rule detail panel.
+  Pure draft logic moved to the new DOM-free `rulesCore.js`, the rule form to
+  `ruleForm.js`.
+- Dead i18n keys of the removed tab in **both** dictionaries
+  (`backend/static/modules/i18n.js`, `backend/static/i18n.js`); RU/EN key sets
+  stay identical (346 keys per language in the live dictionary).
+
+### Fixed
+
+- **Scenario editor showed an empty rule list on open.** `buildModal()` built the
+  containers but never rendered the draft, so rules appeared only after the first
+  click («+ Добавить правило», target change) and switching the language wiped the
+  list of an open editor. Pre-existing since the scenarios MVP, but blocking in
+  2.0.0: the editor is now the only place where rules are visible and editable.
+  The draft is rendered immediately on open and on every rebuild.
+- **Rule descriptors are localized.** «ключ / путь / значение» in a scenario rule
+  row were hardcoded Russian and stayed Russian in the EN interface; they now use
+  `rule.keyDescr` / `rule.pathDescr` / `rule.valueDescr` (added to both RU and EN
+  dictionaries).
+
+### Documentation
+
+- `README.md`, `INTERFACE.md` and `docs/product/` (`DOMAIN_MODEL.md`,
+  `CURRENT_FUNCTIONAL_REQUIREMENTS.md`, `BUSINESS_RULES.md`,
+  `QA_SIMULATOR_PRODUCT_BRIEF.md`) describe the single-mechanism model: rules
+  only inside scenarios, cascade target deletion, merge order and counter
+  attribution. Product risk **R1** and open question **№2** are closed; new
+  invariants are BR-038…BR-040.
+
+### Upgrade notes
+
+- Migration `003 rules_to_scenarios` is **additive, idempotent and runs in one
+  transaction**: it creates a base scenario per target, copies rules preserving
+  `enabled` and order (`id` → `order_index`), carries over `match_count` /
+  `last_match_at`, archives orphans and only then drops `rules`. Re-running it
+  changes nothing.
+- **No data loss and no addon change:** `GET /api/internal/rules` keeps the exact
+  same payload shape, and `mitmproxy/addon.py` / `mitmproxy/engine/*` were not
+  touched. Equivalence is proven by an integration test.
+- **One intentional payload delta:** legacy created a phantom catch-all bucket
+  (`url_match: ""`) for a rule whose socket had no target in `settings`. Such
+  rules are archived to `rules_orphaned_003` instead, so that bucket disappears
+  from `GET /api/internal/rules`; buckets of real targets stay byte-identical.
+  Pinned by `TestOrphanDelta` in `test_internal_rules_equivalence.py`.
+- Downgrade to 1.x is not supported (the `rules` table is dropped); the orphan
+  archive `rules_orphaned_003` is kept for manual recovery.
+
 ## [1.1.0] - 2026-11-14
 
 ### Added

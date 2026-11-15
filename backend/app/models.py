@@ -11,40 +11,6 @@ Kind = Literal["ws", "http"]
 MessageKind = Literal["websocket", "http"]
 
 
-class RuleBase(BaseModel):
-    socket: str
-    rule_type: RuleType
-    match_key: str | None = None
-    match_value: str | None = None
-    new_value: str
-    value_type: ValueType = "string"
-    # направление применения (актуально для HTTP): запрос / ответ / оба
-    direction: Direction = "both"
-    enabled: bool = True
-
-
-class RuleCreate(RuleBase):
-    pass
-
-
-class RuleUpdate(BaseModel):
-    socket: str | None = None
-    rule_type: RuleType | None = None
-    match_key: str | None = None
-    match_value: str | None = None
-    new_value: str | None = None
-    value_type: ValueType | None = None
-    direction: Direction | None = None
-    enabled: bool | None = None
-
-
-class Rule(RuleBase):
-    id: int
-    created_at: str
-    match_count: int = 0
-    last_match_at: str | None = None
-
-
 class Setting(BaseModel):
     socket: str
     url_match: str
@@ -140,7 +106,7 @@ class ScenarioRuleIn(BaseModel):
     """Поля правила в документе сценария (без socket — он берётся из сценария)."""
 
     rule_type: RuleType
-    # match_key хранит путь для set_path (симметрия с rules, ADR-002/U3)
+    # match_key хранит путь для set_path (ADR-002/U3)
     match_key: str | None = None
     match_value: str | None = None
     new_value: str
@@ -162,7 +128,7 @@ class ScenarioIn(BaseModel):
 
 
 class ScenarioRuleOut(BaseModel):
-    """Правило в ответе сценария (с id и порядком в редакторе)."""
+    """Правило в ответе сценария (с id, порядком и диагностикой матчей)."""
 
     id: int
     order_index: int
@@ -173,6 +139,8 @@ class ScenarioRuleOut(BaseModel):
     value_type: ValueType
     direction: Direction
     enabled: bool
+    match_count: int = 0
+    last_match_at: str | None = None
 
 
 class ScenarioDetail(BaseModel):
@@ -183,6 +151,8 @@ class ScenarioDetail(BaseModel):
     description: str
     socket: str
     status: ScenarioStatus
+    # базовый сценарий цели — контейнер мигрированных standalone-правил (миграция 003)
+    is_base: bool = False
     created_at: str
     updated_at: str
     rules: list[ScenarioRuleOut]
@@ -196,6 +166,7 @@ class ScenarioListItem(BaseModel):
     description: str
     socket: str
     status: ScenarioStatus
+    is_base: bool = False
     rules_count: int
     created_at: str
     updated_at: str

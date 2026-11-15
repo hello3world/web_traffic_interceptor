@@ -10,7 +10,7 @@
  * строки собираются только вложенными вызовами `t(key, params)` — никакой
  * конкатенации и никаких пунктуационных литералов в коде (PD-34, AC-5).
  *
- * Массовые операции (И-12): fast-fail-агрегатор из `rules.js` ЗАПРЕЩЁН —
+ * Массовые операции (И-12): fast-fail-агрегация промисов ЗАПРЕЩЕНА —
  * единственный допустимый примитив `allSettledLimited` (арх. §8.7),
  * ограничивающий параллелизм значением 8, производным от `asyncpg max_size=10`
  * (арх. §4.8 арг. 4).
@@ -95,10 +95,12 @@ export async function allSettledLimited(tasks, limit = MASS_CONCURRENCY_LIMIT) {
  * @param {string[]} sockets список целей в порядке отправки
  * @param {Array<{status:string,value?:any,reason?:any}>} results итоги `allSettledLimited`
  * @returns {{deleted: string[], blocked: string[], failed: string[]}}
- *   `fulfilled` → `deleted`; `rejected` со `status === 409` → `blocked`
- *   (ADR-004: на цели есть сценарии); всё прочее (404, 500, `undefined`,
- *   сетевой `TypeError`) → `failed`. Сумма длин равна числу входов, порядок
- *   внутри bucket'ов — входной (ND-п.17).
+ *   `fulfilled` → `deleted`; `rejected` со `status === 409` → `blocked`;
+ *   всё прочее (404, 500, `undefined`, сетевой `TypeError`) → `failed`.
+ *   Сумма длин равна числу входов, порядок внутри bucket'ов — входной (ND-п.17).
+ *
+ *   После миграции 003 (R-Q3) удаление цели каскадно и 409 больше не возвращает,
+ *   поэтому `blocked` на практике пуст; bucket сохранён как часть контракта.
  */
 export function bucketMassResults(sockets, results) {
   const buckets = { deleted: [], blocked: [], failed: [] };
@@ -117,6 +119,24 @@ export function bucketMassResults(sockets, results) {
     else buckets.failed.push(socket);
   }
   return buckets;
+}
+
+/**
+ * Число сценариев, принадлежащих целям из `sockets` (R-Q3, R-Q4).
+ *
+ * Заменяет прежний подсчёт standalone-правил: колонка «Сценариев» и confirm
+ * удаления цели (одиночного и массового) считают СЦЕНАРИИ. Статус НЕ
+ * фильтруется: каскадно удаляются и активные, и неактивные.
+ *
+ * @param {Array<{socket: string}>} scenarios список сценариев (`state.scenarios`)
+ * @param {Iterable<string>} sockets имена целей
+ * @returns {number} сумма сценариев по всем переданным целям; входы не мутируются
+ */
+export function countScenariosOf(scenarios, sockets) {
+  const wanted = new Set(sockets || []);
+  if (wanted.size === 0) return 0;
+  return (Array.isArray(scenarios) ? scenarios : []).reduce(
+    (acc, s) => acc + (s && wanted.has(s.socket) ? 1 : 0), 0);
 }
 
 /**

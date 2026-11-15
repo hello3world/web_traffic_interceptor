@@ -1,5 +1,4 @@
-"""Запросы к БД для правил, логов, настроек сокетов, сохранённых сообщений
-и сценариев."""
+"""Запросы к БД для сценариев, логов, настроек сокетов и сохранённых сообщений."""
 
 import json
 import re
@@ -11,8 +10,6 @@ from .models import (
     LogIn,
     MessageCreate,
     MessageUpdate,
-    RuleCreate,
-    RuleUpdate,
     ScenarioIn,
     ScenarioRuleIn,
     ScenarioStatus,
@@ -40,13 +37,6 @@ class ScenarioTargetMissingError(Exception):
     """Цель (settings.socket) не существует (признак для HTTP 422)."""
 
     def __init__(self, message: str = "target not found"):
-        super().__init__(message)
-
-
-class TargetHasScenariosError(Exception):
-    """Удаление цели заблокировано: есть ссылающиеся сценарии (признак 409)."""
-
-    def __init__(self, message: str = "target has scenarios"):
         super().__init__(message)
 
 
@@ -79,62 +69,6 @@ class SectionOrderInvalidError(Exception):
 
 
 # --------------------------------------------------------------------------
-# RULES
-# --------------------------------------------------------------------------
-async def list_rules(pool: asyncpg.Pool) -> list[dict]:
-    rows = await pool.fetch("SELECT * FROM rules ORDER BY socket, id")
-    return [row_to_dict(r) for r in rows]
-
-
-async def get_rule(pool: asyncpg.Pool, rule_id: int) -> dict | None:
-    row = await pool.fetchrow("SELECT * FROM rules WHERE id = $1", rule_id)
-    return row_to_dict(row) if row else None
-
-
-async def create_rule(pool: asyncpg.Pool, rule: RuleCreate) -> dict:
-    new_id = await pool.fetchval(
-        """INSERT INTO rules (socket, rule_type, match_key, match_value,
-                              new_value, value_type, direction, enabled)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           RETURNING id""",
-        rule.socket,
-        rule.rule_type,
-        rule.match_key,
-        rule.match_value,
-        rule.new_value,
-        rule.value_type,
-        rule.direction,
-        rule.enabled,
-    )
-    result = await get_rule(pool, new_id)
-    assert result is not None
-    return result
-
-
-async def update_rule(pool: asyncpg.Pool, rule_id: int, patch: RuleUpdate) -> dict | None:
-    fields = patch.model_dump(exclude_unset=True)
-    if not fields:
-        return await get_rule(pool, rule_id)
-    # Строим UPDATE с нумерованными плейсхолдерами ($1, $2, ...).
-    parts = []
-    values = []
-    for i, (k, v) in enumerate(fields.items(), start=1):
-        parts.append(f"{k} = ${i}")
-        values.append(v)
-    idx = len(values) + 1
-    values.append(rule_id)
-    assignments = ", ".join(parts)
-    await pool.execute(f"UPDATE rules SET {assignments} WHERE id = ${idx}", *values)
-    return await get_rule(pool, rule_id)
-
-
-async def delete_rule(pool: asyncpg.Pool, rule_id: int) -> bool:
-    result = await pool.execute("DELETE FROM rules WHERE id = $1", rule_id)
-    # asyncpg возвращает "DELETE N"
-    return result and result.endswith(" 0") is False and int(result.split()[-1]) > 0
-
-
-# --------------------------------------------------------------------------
 # SETTINGS
 # --------------------------------------------------------------------------
 async def list_settings(pool: asyncpg.Pool) -> list[dict]:
@@ -162,30 +96,15 @@ async def create_setting(pool: asyncpg.Pool, s: SettingCreate) -> dict:
     return row_to_dict(row)
 
 
-async def _has_scenarios(pool: asyncpg.Pool, socket: str) -> bool:
-    """Есть ли сценарии, ссылающиеся на socket (защита целей, ADR-004)."""
-    count = await pool.fetchval("SELECT COUNT(*) FROM scenarios WHERE socket = $1", socket)
-    return bool(count)
-
-
 async def delete_setting(pool: asyncpg.Pool, socket: str) -> bool:
-    """Удалить цель вместе с её правилами.
+    """Удалить цель вместе с её сценариями и их правилами.
 
-    Защита целей (ADR-004): при наличии сценариев, ссылающихся на socket,
-    удаление блокируется — поднимается TargetHasScenariosError (признак 409;
-    политика ARCH-001 — любой сценарий, активный или нет). FK ON DELETE
-    RESTRICT — второй барьер на гонку (ARCH-002): ForeignKeyViolationError
-    маппится в тот же признак.
+    Каскад (миграция 003, отмена защиты ADR-004): FK scenarios.socket →
+    settings.socket ON DELETE CASCADE удаляет сценарии цели, а FK
+    scenario_rules.scenario_id ON DELETE CASCADE — их правила. Логи цели
+    сохраняются: история трафика не привязана FK и переживает удаление.
     """
-    if await _has_scenarios(pool, socket):
-        raise TargetHasScenariosError()
-    try:
-        # Удаляем цель вместе с её правилами.
-        await pool.execute("DELETE FROM rules WHERE socket = $1", socket)
-        result = await pool.execute("DELETE FROM settings WHERE socket = $1", socket)
-    except asyncpg.ForeignKeyViolationError as exc:
-        # Гонка: сценарий на socket появился между проверкой и удалением.
-        raise TargetHasScenariosError() from exc
+    result = await pool.execute("DELETE FROM settings WHERE socket = $1", socket)
     return result and int(result.split()[-1]) > 0
 
 
@@ -338,8 +257,7 @@ async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[
             raise SectionOrderInvalidError()
         await conn.execute("UPDATE sections SET order_index = -id - 1")
         await conn.executemany(
-            "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-                enumerate(order))
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
         )
     return await list_sections(pool)
 
@@ -356,8 +274,7 @@ async def _compact_order_index(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE sections SET order_index = -id - 1")
     # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -458,9 +375,11 @@ async def update_scenario(
     """Whole-document обновление одной транзакцией (ADR-006, арх. §4.3).
 
     UPDATE метаданных (updated_at = NOW()) + DELETE всех правил + INSERT
-    новых; status НЕ меняется (активация — отдельная операция). Возвращает
-    None, если сценария с таким id нет. Маппинг исключений — как у
-    create_scenario (ARCH-002).
+    новых; status НЕ меняется (активация — отдельная операция). Диагностика
+    матчей (match_count/last_match_at) переживает пересоздание правил:
+    снимок до DELETE восстанавливается после INSERT по идентичности правила
+    (_restore_rule_counters). Возвращает None, если сценария с таким id нет.
+    Маппинг исключений — как у create_scenario (ARCH-002).
     """
     if not await _target_exists(pool, scenario.socket):
         raise ScenarioTargetMissingError()
@@ -478,11 +397,22 @@ async def update_scenario(
             )
             if int(updated.split()[-1]) == 0:
                 return None
+            # Снимок диагностики матчей до DELETE+INSERT: счётчики сохраняются
+            # по идентичности правила, а не по id (строки пересоздаются).
+            counters = await conn.fetch(
+                """SELECT rule_type, match_key, match_value, direction,
+                          SUM(match_count) AS match_count,
+                          MAX(last_match_at) AS last_match_at
+                   FROM scenario_rules WHERE scenario_id = $1
+                   GROUP BY rule_type, match_key, match_value, direction""",
+                scenario_id,
+            )
             await conn.execute(
                 "DELETE FROM scenario_rules WHERE scenario_id = $1",
                 scenario_id,
             )
             await _insert_scenario_rules(conn, scenario_id, scenario.rules)
+            await _restore_rule_counters(conn, scenario_id, counters)
     except asyncpg.UniqueViolationError as exc:
         raise ScenarioNameConflictError() from exc
     except asyncpg.ForeignKeyViolationError as exc:
@@ -491,6 +421,44 @@ async def update_scenario(
     result = await get_scenario(pool, scenario_id)
     assert result is not None
     return result
+
+
+async def _restore_rule_counters(
+    conn: asyncpg.Connection,
+    scenario_id: int,
+    counters: list[asyncpg.Record],
+) -> None:
+    """Вернуть диагностику матчей после whole-document DELETE+INSERT (ADR-006).
+
+    Ключ идентичности правила: (rule_type, match_key, match_value, direction).
+    Счётчики дублей суммируются, last_match_at берётся максимальный;
+    восстановленные значения получает первое правило с этим ключом в новом
+    порядке (order_index), остальные дубли остаются с нулём. Правила без
+    совпадения в снимке начинают диагностику с match_count=0.
+    """
+    if not counters:
+        return
+    by_key = {
+        (c["rule_type"], c["match_key"], c["match_value"], c["direction"]): c for c in counters
+    }
+    rows = await conn.fetch(
+        "SELECT id, rule_type, match_key, match_value, direction "
+        "FROM scenario_rules WHERE scenario_id = $1 ORDER BY order_index",
+        scenario_id,
+    )
+    restored: set[tuple] = set()
+    for row in rows:
+        key = (row["rule_type"], row["match_key"], row["match_value"], row["direction"])
+        if key in restored or key not in by_key:
+            continue
+        restored.add(key)
+        snap = by_key[key]
+        await conn.execute(
+            "UPDATE scenario_rules SET match_count = $1, last_match_at = $2 WHERE id = $3",
+            int(snap["match_count"] or 0),
+            snap["last_match_at"],
+            row["id"],
+        )
 
 
 async def delete_scenario(pool: asyncpg.Pool, scenario_id: int) -> bool:
@@ -523,8 +491,8 @@ async def list_active_scenarios_with_rules(
     """Активные сценарии (ORDER BY id) и их правила для delivery (TASK-06).
 
     Правила возвращаются полностью — включённые и выключенные: фильтр
-    enabled выполняется в мёрже, паритет с rules (арх. §6.2). При отсутствии
-    активных сценариев второй запрос к БД не выполняется (арх. §10).
+    enabled выполняется в мёрже (арх. §6.2). При отсутствии активных
+    сценариев второй запрос к БД не выполняется (арх. §10).
     """
     scenario_rows = await pool.fetch("SELECT * FROM scenarios WHERE status = 'active' ORDER BY id")
     scenarios = [row_to_dict(r) for r in scenario_rows]
@@ -556,7 +524,11 @@ async def insert_log(pool: asyncpg.Pool, log: LogIn) -> dict:
         log.event,
         log.kind,
     )
-    # Диагностика (S4-1): инкрементим match_count для правил, которые сработали.
+    # Диагностика (S4-1): инкрементим match_count всех совпавших правил.
+    # Правило атрибуции (миграция 003): учитываются enabled-правила ВСЕХ
+    # активных сценариев цели; direction игнорируется (паритет с легаси).
+    # Совпадение = set_path с match_key из changed_paths либо set_body при
+    # маркере «__body__»: set_key/replace_value путей не дают (как в 1.x).
     if log.changed_paths:
         changed = list(set(log.changed_paths))
         n = len(changed)
@@ -564,12 +536,16 @@ async def insert_log(pool: asyncpg.Pool, log: LogIn) -> dict:
         # диапазон переиспользуется в set_body-ветке (одни и те же значения).
         ph1 = ", ".join(f"${i + 2}" for i in range(n))
         await pool.execute(
-            f"""UPDATE rules SET match_count = match_count + 1,
+            f"""UPDATE scenario_rules SET match_count = match_count + 1,
                      last_match_at = NOW()
-             WHERE socket = $1 AND enabled = TRUE AND (
+             WHERE enabled = TRUE
+               AND scenario_id IN (
+                   SELECT id FROM scenarios WHERE socket = $1 AND status = 'active'
+               )
+               AND (
                  (rule_type = 'set_path' AND match_key IN ({ph1}))
                  OR (rule_type = 'set_body' AND '__body__' IN ({ph1}))
-             )""",
+               )""",
             log.socket,
             *changed,
         )
@@ -669,7 +645,7 @@ async def delete_message(pool: asyncpg.Pool, message_id: int) -> bool:
 
 
 # --------------------------------------------------------------------------
-# Генерация правил по пути из разницы raw ↔ edited
+# Генерация правил подмены из шаблона (в сценарий)
 # --------------------------------------------------------------------------
 def _flatten(obj, prefix: str = "") -> dict:
     """Разложить JSON в плоскую карту {path: скаляр}. Путь: a.b, a[0].c."""
@@ -708,49 +684,122 @@ def _to_new_value(v) -> str:
     return str(v)
 
 
+async def ensure_base_scenario(pool: asyncpg.Pool, socket: str) -> int:
+    """Найти или создать базовый сценарий цели (is_base=TRUE, 'active').
+
+    Базовый сценарий — контейнер мигрированных standalone-правил (миграция
+    003) и приёмник генерации по умолчанию. Имя: «Базовые правила · {socket}»;
+    при коллизии с UNIQUE(name) добавляется суффикс « (2)», « (3)», …
+    (паритет с миграцией 003). Существующий базовый сценарий не пересоздаётся,
+    его status не меняется (выключение базового сценария — выбор пользователя).
+    """
+    existing = await pool.fetchval(
+        "SELECT id FROM scenarios WHERE socket = $1 AND is_base ORDER BY id LIMIT 1",
+        socket,
+    )
+    if existing is not None:
+        return int(existing)
+    candidate = f"Базовые правила · {socket}"
+    suffix = 1
+    while await pool.fetchval("SELECT 1 FROM scenarios WHERE name = $1", candidate):
+        suffix += 1
+        candidate = f"Базовые правила · {socket} ({suffix})"
+    try:
+        new_id = await pool.fetchval(
+            """INSERT INTO scenarios (name, description, socket, status, is_base)
+               VALUES ($1, '', $2, 'active', TRUE)
+               RETURNING id""",
+            candidate,
+            socket,
+        )
+    except asyncpg.UniqueViolationError:
+        # Гонка имени/базового сценария: повторить поиск и вставку.
+        return await ensure_base_scenario(pool, socket)
+    except asyncpg.ForeignKeyViolationError as exc:
+        raise ScenarioTargetMissingError() from exc
+    return int(new_id)
+
+
 async def generate_path_rules(
-    pool: asyncpg.Pool, msg: dict, all_fields: bool = False
+    pool: asyncpg.Pool,
+    msg: dict,
+    all_fields: bool = False,
+    scenario_id: int | None = None,
+    mode: str = "path",
 ) -> list[dict]:
     """
-    Создать/обновить правила set_path по шаблону.
+    Создать/обновить правила подмены по шаблону внутри сценария.
 
-    По умолчанию (all_fields=False) правила создаются только для изменённых
-    полей (raw ≠ edited). При all_fields=True правило создаётся для каждого
-    листа шаблона (шаблон целиком становится подменой). Возвращает созданные правила.
+    mode="path": правила set_path по разнице raw ↔ edited; по умолчанию
+    только изменённые поля, all_fields=True — каждый лист шаблона.
+    mode="body": одно правило set_body — полная подмена тела направления
+    отредактированным JSON.
+
+    Upsert внутри сценария: прежнее правило с тем же путём и направлением
+    (для body — set_body того же направления) удаляется, новое добавляется
+    в конец списка (order_index = MAX+1). Счётчики матчей сброшенных правил
+    не переносятся: сгенерированное правило начинает диагностику с нуля.
+
+    scenario_id=None → базовый сценарий цели (ensure_base_scenario);
+    конкретный сценарий валидирует роутер (404/400). Возвращает созданные
+    правила.
     """
-    socket = msg.get("socket")
-    if not socket:
-        raise ValueError("у сообщения не задан сокет")
+    if scenario_id is None:
+        socket = msg.get("socket")
+        if not socket:
+            raise ValueError("у сообщения не задан сокет")
+        scenario_id = await ensure_base_scenario(pool, socket)
     direction = msg.get("direction") or "both"
-    raw = _flatten(json.loads(msg["raw_json"]))
-    edited = _flatten(json.loads(msg["edited_json"]))
+
+    entries: list[tuple[str | None, str, str]] = []
+    if mode == "body":
+        # Валидация тела: некорректный JSON → 400 (роутер ловит JSONDecodeError).
+        json.loads(msg["edited_json"])  # noqa: B018 — проверка синтаксиса
+        entries.append((None, msg["edited_json"], "json"))
+    else:
+        raw = _flatten(json.loads(msg["raw_json"]))
+        edited = _flatten(json.loads(msg["edited_json"]))
+        for path, new_val in edited.items():
+            if not all_fields and path in raw and raw[path] == new_val:
+                continue  # не менялось (режим «только изменённые»)
+            entries.append((path, _to_new_value(new_val), _infer_type(new_val)))
 
     created: list[dict] = []
-    for path, new_val in edited.items():
-        if not all_fields and path in raw and raw[path] == new_val:
-            continue  # не менялось (режим «только изменённые»)
-        value_type = _infer_type(new_val)
-        new_value = _to_new_value(new_val)
-        # upsert: убираем прежнее set_path-правило с тем же сокетом, путём и направлением
-        await pool.execute(
-            "DELETE FROM rules WHERE socket = $1 AND rule_type = 'set_path' "
-            "AND match_key = $2 AND direction = $3",
-            socket,
-            path,
-            direction,
-        )
-        new_id = await pool.fetchval(
-            """INSERT INTO rules (socket, rule_type, match_key, match_value,
-                                  new_value, value_type, direction, enabled)
-               VALUES ($1, 'set_path', $2, NULL, $3, $4, $5, TRUE)
-               RETURNING id""",
-            socket,
-            path,
-            new_value,
-            value_type,
-            direction,
-        )
-        r = await get_rule(pool, new_id)
-        if r:
-            created.append(r)
+    async with pool.acquire() as conn, conn.transaction():
+        for path, new_value, value_type in entries:
+            if mode == "body":
+                rule_type = "set_body"
+                await conn.execute(
+                    "DELETE FROM scenario_rules WHERE scenario_id = $1 "
+                    "AND rule_type = 'set_body' AND direction = $2",
+                    scenario_id,
+                    direction,
+                )
+            else:
+                rule_type = "set_path"
+                await conn.execute(
+                    "DELETE FROM scenario_rules WHERE scenario_id = $1 "
+                    "AND rule_type = 'set_path' AND match_key = $2 AND direction = $3",
+                    scenario_id,
+                    path,
+                    direction,
+                )
+            new_id = await conn.fetchval(
+                """INSERT INTO scenario_rules (scenario_id, rule_type, match_key,
+                                               match_value, new_value, value_type,
+                                               direction, enabled, order_index)
+                   VALUES ($1, $2, $3, NULL, $4, $5, $6, TRUE,
+                           COALESCE((SELECT MAX(order_index) FROM scenario_rules
+                                     WHERE scenario_id = $1), -1) + 1)
+                   RETURNING id""",
+                scenario_id,
+                rule_type,
+                path,
+                new_value,
+                value_type,
+                direction,
+            )
+            row = await conn.fetchrow("SELECT * FROM scenario_rules WHERE id = $1", new_id)
+            assert row is not None
+            created.append(row_to_dict(row))
     return created

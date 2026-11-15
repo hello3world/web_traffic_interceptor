@@ -54,7 +54,7 @@ class TestDBConnectionPool:
         conn_before = await get_db()
 
         # Делаем несколько запросов через API.
-        await client.get("/api/rules")
+        await client.get("/api/scenarios")
         await client.get("/api/settings")
         await client.get("/api/logs")
 

@@ -3,8 +3,9 @@
 
 Проверяют механизм миграций (арх. §5, ADR-005) и DDL сценариев (арх. §4.1):
 идемпотентность init_db(), реестр версий, сохранность легаси-данных,
-FK-семантику (CASCADE/RESTRICT), UNIQUE имени и аддитивность изменений
-в database.py (SCHEMA/_migrate заморожены).
+FK-семантику (CASCADE), UNIQUE имени и аддитивность изменений
+в database.py. Миграция 003 удалила standalone rules: цель со сценариями
+теперь удаляется каскадом (бывший RESTRICT отменён).
 """
 
 import inspect
@@ -62,11 +63,10 @@ class TestMigrationIdempotency:
         дублирует записи в schema_migrations.
 
         ОБНОВЛЕНО в TASK-002 (К-3, PY-п.29): в MIGRATIONS добавлена версия 2
-        ``sections``, поэтому прежнее утверждение ``len(rows) == 1`` больше не
-        описывает действительность. Тест НЕ удалён и НЕ ослаблен: вместо
-        «ровно одна запись» проверяется нормативное «множество версий = {1, 2},
-        дублей нет, каждая версия встречается ровно один раз» плюс соответствие
-        версий именам миграций.
+        ``sections``; при консолидации подмены — версия 3 ``rules_to_scenarios``.
+        Тест НЕ удалён и НЕ ослаблен: проверяется нормативное «множество
+        версий = {1, 2, 3}, дублей нет, каждая версия встречается ровно один
+        раз» плюс соответствие версий именам миграций.
         """
         # fresh_db уже выполнил init_db() один раз; два вызова ниже —
         # повторные применения поверх существующей схемы.
@@ -76,13 +76,17 @@ class TestMigrationIdempotency:
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
         versions = [row["version"] for row in rows]
-        # Множество версий ровно {1, 2}.
-        assert set(versions) == {1, 2}
+        # Множество версий ровно {1, 2, 3}.
+        assert set(versions) == {1, 2, 3}
         # Дублей нет: каждая версия встречается ровно один раз.
         assert len(versions) == len(set(versions))
-        assert versions == [1, 2]
+        assert versions == [1, 2, 3]
         # Имена миграций соответствуют версиям.
-        assert {row["version"]: row["name"] for row in rows} == {1: "scenarios", 2: "sections"}
+        assert {row["version"]: row["name"] for row in rows} == {
+            1: "scenarios",
+            2: "sections",
+            3: "rules_to_scenarios",
+        }
 
 
 # --------------------------------------------------------------------------
@@ -116,21 +120,22 @@ class TestScenarioSchemaCreated:
 
 
 # --------------------------------------------------------------------------
-# AC3: легаси-данные не затрагиваются
+# AC3: легаси-данные не затрагиваются; таблица rules не воскрешается
 # --------------------------------------------------------------------------
 class TestLegacyDataPreserved:
     async def test_legacy_rows_survive_repeated_init_db(self):
-        """Заполнить легаси-таблицы → init_db → данные на месте
-        (миграция 001 аддитивна)."""
+        """Заполнить легаси-таблицы → init_db → данные на месте.
+
+        ОБНОВЛЕНО при консолидации подмены: таблица rules удалена миграцией
+        003, вместо неё проверяется сохранность settings/logs/messages и
+        отсутствие повторного создания rules (Variant B: блоки rules удалены
+        из SCHEMA/_migrate).
+        """
         conn = await database.get_db()
         await conn.execute(
             "INSERT INTO settings (socket, url_match) VALUES ($1, $2)",
             "Legacy WS",
             "/legacy",
-        )
-        await conn.execute(
-            "INSERT INTO rules (socket, rule_type, new_value) VALUES ($1, 'set_key', '1')",
-            "Legacy WS",
         )
         await conn.execute("INSERT INTO logs (socket) VALUES ($1)", "Legacy WS")
         await conn.execute(
@@ -143,13 +148,14 @@ class TestLegacyDataPreserved:
 
         conn = await database.get_db()
         assert await conn.fetchval("SELECT COUNT(*) FROM settings") == 1
-        assert await conn.fetchval("SELECT COUNT(*) FROM rules") == 1
         assert await conn.fetchval("SELECT COUNT(*) FROM logs") == 1
         assert await conn.fetchval("SELECT COUNT(*) FROM messages") == 1
         assert (
             await conn.fetchval("SELECT socket FROM settings WHERE socket = $1", "Legacy WS")
             == "Legacy WS"
         )
+        # rules НЕ пересоздаётся ни SCHEMA, ни _migrate, ни миграциями.
+        assert await conn.fetchval("SELECT to_regclass('public.rules')") is None
 
 
 # --------------------------------------------------------------------------
@@ -193,21 +199,28 @@ class TestScenarioNameUnique:
 
 
 # --------------------------------------------------------------------------
-# AC6: FK RESTRICT — цель со сценарием защищена (второй барьер ADR-004)
+# AC6: FK CASCADE — удаление цели удаляет её сценарии и правила (миграция 003)
 # --------------------------------------------------------------------------
-class TestTargetProtectedByRestrict:
-    async def test_delete_target_referenced_by_scenario_rejected(self):
-        """Удаление settings.socket, на который ссылается сценарий,
-        отклоняется БД (ForeignKeyViolationError)."""
-        await _create_target("WS1")
-        await _create_scenario("Guarded", "WS1")
+class TestTargetDeleteCascade:
+    async def test_delete_target_cascades_to_scenarios_and_rules(self):
+        """Удаление settings.socket каскадно удаляет сценарии цели и их
+        правила; логи цели сохраняются (история трафика не привязана FK).
 
+        ОБНОВЛЕНО при консолидации подмены: прежний RESTRICT (ADR-004)
+        отменён миграцией 003 — защита 409 заменена каскадом.
+        """
+        await _create_target("WS1")
+        scen_id = await _create_scenario("Cascaded", "WS1")
+        await _create_scenario_rule(scen_id, order_index=0)
+        await _create_scenario_rule(scen_id, order_index=1)
         conn = await database.get_db()
-        with pytest.raises(asyncpg.ForeignKeyViolationError):
-            await conn.execute("DELETE FROM settings WHERE socket = $1", "WS1")
-        # Цель и сценарий остались на месте.
-        assert await conn.fetchval("SELECT COUNT(*) FROM settings WHERE socket = $1", "WS1") == 1
-        assert await _count("scenarios") == 1
+        await conn.execute("INSERT INTO logs (socket) VALUES ($1)", "WS1")
+
+        await conn.execute("DELETE FROM settings WHERE socket = $1", "WS1")
+
+        assert await _count("scenarios") == 0
+        assert await _count("scenario_rules") == 0
+        assert await conn.fetchval("SELECT COUNT(*) FROM logs WHERE socket = 'WS1'") == 1
 
 
 # --------------------------------------------------------------------------
@@ -232,7 +245,8 @@ class TestFreshDbCleansScenarioTables:
 
 
 # --------------------------------------------------------------------------
-# AC8: SCHEMA и _migrate() не изменены (только добавления)
+# AC8: SCHEMA и _migrate() не изменены (только добавления); после миграции 003
+# в них нет блоков таблицы rules (Variant B — иначе DROP откатывался бы).
 # --------------------------------------------------------------------------
 class TestLegacySchemaCodeFrozen:
     async def test_schema_constant_has_no_scenario_objects(self):
@@ -245,3 +259,8 @@ class TestLegacySchemaCodeFrozen:
         source = inspect.getsource(database._migrate)
         assert "scenario" not in source
         assert "schema_migrations" not in source
+
+    async def test_schema_and_migrate_have_no_rules_blocks(self):
+        """Блоки rules удалены из SCHEMA/_migrate (миграция 003, Variant B)."""
+        assert "rules" not in database.SCHEMA
+        assert "rules" not in inspect.getsource(database._migrate)

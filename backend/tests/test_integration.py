@@ -3,9 +3,12 @@
 Source: REFACTORING_ROADMAP.md — Phase 2.6 (Интеграционные тесты).
 
 Тесты покрывают:
-- Полный поток: создание цели → создание правила → лог → match_count
+- Полный поток: цель → правило в активном сценарии → лог → match_count
 - Rules engine с различными JSON-структурами
 - Сценарии ошибок (validation, missing data, etc.)
+
+Консолидация подмены (миграция 003): standalone /api/rules удалён,
+правила живут только в сценариях; удаление цели каскадно удаляет сценарии.
 """
 
 import json
@@ -35,6 +38,9 @@ async def _create_target(
     return resp.json()
 
 
+_scenario_seq = 0
+
+
 async def _create_rule(
     client,
     socket="TestWS",
@@ -46,21 +52,45 @@ async def _create_rule(
     direction="response",
     enabled=True,
 ):
+    """Правило в активном сценарии (миграция 003: standalone rules удалены).
+
+    Возвращает строку правила с добавленным ``scenario_id`` — по нему
+    читается актуальное состояние через GET /api/scenarios/{id}.
+    """
+    global _scenario_seq
+    _scenario_seq += 1
     resp = await client.post(
-        "/api/rules",
+        "/api/scenarios",
         json={
+            "name": f"Сценарий {_scenario_seq}",
             "socket": socket,
-            "rule_type": rule_type,
-            "match_key": match_key,
-            "match_value": match_value,
-            "new_value": new_value,
-            "value_type": value_type,
-            "direction": direction,
-            "enabled": enabled,
+            "rules": [
+                {
+                    "rule_type": rule_type,
+                    "match_key": match_key,
+                    "match_value": match_value,
+                    "new_value": new_value,
+                    "value_type": value_type,
+                    "direction": direction,
+                    "enabled": enabled,
+                }
+            ],
         },
     )
     assert resp.status_code == 200, resp.text
-    return resp.json()
+    scenario = resp.json()
+    resp = await client.post(f"/api/scenarios/{scenario['id']}/activate")
+    assert resp.status_code == 200, resp.text
+    rule = resp.json()["rules"][0]
+    rule["scenario_id"] = scenario["id"]
+    return rule
+
+
+async def _get_rule(client, rule):
+    """Актуальная строка правила из документа его сценария."""
+    resp = await client.get(f"/api/scenarios/{rule['scenario_id']}")
+    assert resp.status_code == 200, resp.text
+    return next(r for r in resp.json()["rules"] if r["id"] == rule["id"])
 
 
 async def _push_log(
@@ -128,8 +158,7 @@ class TestFullFlow:
         assert log_resp["ok"] is True
 
         # 4. Проверить match_count.
-        rules = (await client.get("/api/rules")).json()
-        updated = next(r for r in rules if r["id"] == rule["id"])
+        updated = await _get_rule(client, rule)
         assert updated["match_count"] == 1
         assert updated["last_match_at"] is not None
 
@@ -163,15 +192,14 @@ class TestFullFlow:
             # set_key doesn't track changed_paths, so match_count stays 0.
         )
 
-        rules = (await client.get("/api/rules")).json()
-        updated = next(r for r in rules if r["id"] == rule["id"])
+        updated = await _get_rule(client, rule)
         # set_key rules don't get match_count incremented (only set_path/set_body do).
         assert updated["match_count"] == 0
 
     async def test_multiple_logs_accumulate_match_count(self, client):
         """Несколько логов с тем же changed_paths → match_count растёт."""
         await _create_target(client, "WS1", "/ws1")
-        await _create_rule(
+        rule = await _create_rule(
             client,
             socket="WS1",
             rule_type="set_path",
@@ -191,13 +219,13 @@ class TestFullFlow:
                 changed_paths=["value"],
             )
 
-        rules = (await client.get("/api/rules")).json()
-        assert rules[0]["match_count"] == 3
+        updated = await _get_rule(client, rule)
+        assert updated["match_count"] == 3
 
     async def test_body_rule_match_count(self, client):
         """set_body правило: changed_paths=['__body__'] → match_count=1."""
         await _create_target(client, "WS1", "/ws1")
-        await _create_rule(
+        rule = await _create_rule(
             client,
             socket="WS1",
             rule_type="set_body",
@@ -214,8 +242,8 @@ class TestFullFlow:
             changed_paths=["__body__"],
         )
 
-        rules = (await client.get("/api/rules")).json()
-        assert rules[0]["match_count"] == 1
+        updated = await _get_rule(client, rule)
+        assert updated["match_count"] == 1
 
     async def test_flow_with_disabled_rule(self, client):
         """Отключённое правило — match_count не растёт."""
@@ -236,9 +264,8 @@ class TestFullFlow:
             changed_paths=["x"],
         )
 
-        rules = (await client.get("/api/rules")).json()
-        target = next(r for r in rules if r["id"] == rule["id"])
-        assert target["match_count"] == 0
+        updated = await _get_rule(client, rule)
+        assert updated["match_count"] == 0
 
 
 # ===========================================================================
@@ -447,51 +474,63 @@ class TestRulesEngineStructures:
 class TestErrorScenarios:
     """Сценарии ошибок: валидация, отсутствующие данные, etc."""
 
-    async def test_create_rule_missing_socket(self, client):
-        """Создание правила без socket — 422 (Pydantic validation)."""
+    async def test_create_scenario_missing_socket(self, client):
+        """Создание сценария без socket — 422 (Pydantic validation)."""
         resp = await client.post(
-            "/api/rules",
-            json={"rule_type": "set_key", "match_key": "x", "new_value": "y"},
+            "/api/scenarios",
+            json={
+                "name": "X",
+                "rules": [{"rule_type": "set_key", "match_key": "x", "new_value": "y"}],
+            },
         )
         assert resp.status_code == 422
 
     async def test_create_rule_invalid_rule_type(self, client):
-        """Невалидный rule_type — 422."""
+        """Невалидный rule_type в правиле сценария — 422."""
         resp = await client.post(
-            "/api/rules",
+            "/api/scenarios",
             json={
+                "name": "X",
                 "socket": "WS1",
-                "rule_type": "invalid_type",
-                "match_key": "x",
-                "new_value": "y",
+                "rules": [{"rule_type": "invalid_type", "match_key": "x", "new_value": "y"}],
             },
         )
         assert resp.status_code == 422
 
     async def test_create_rule_invalid_direction(self, client):
-        """Невалидный direction — 422."""
+        """Невалидный direction в правиле сценария — 422."""
         resp = await client.post(
-            "/api/rules",
+            "/api/scenarios",
             json={
+                "name": "X",
                 "socket": "WS1",
-                "rule_type": "set_key",
-                "match_key": "x",
-                "new_value": "y",
-                "direction": "sideways",
+                "rules": [
+                    {
+                        "rule_type": "set_key",
+                        "match_key": "x",
+                        "new_value": "y",
+                        "direction": "sideways",
+                    }
+                ],
             },
         )
         assert resp.status_code == 422
 
     async def test_create_rule_invalid_value_type(self, client):
-        """Невалидный value_type — 422."""
+        """Невалидный value_type в правиле сценария — 422."""
         resp = await client.post(
-            "/api/rules",
+            "/api/scenarios",
             json={
+                "name": "X",
                 "socket": "WS1",
-                "rule_type": "set_key",
-                "match_key": "x",
-                "new_value": "y",
-                "value_type": "binary",
+                "rules": [
+                    {
+                        "rule_type": "set_key",
+                        "match_key": "x",
+                        "new_value": "y",
+                        "value_type": "binary",
+                    }
+                ],
             },
         )
         assert resp.status_code == 422
@@ -513,14 +552,17 @@ class TestErrorScenarios:
         )
         assert resp.status_code == 409
 
-    async def test_update_nonexistent_rule_404(self, client):
-        """Обновление несуществующего правила — 404."""
-        resp = await client.put("/api/rules/99999", json={"enabled": False})
+    async def test_update_nonexistent_scenario_404(self, client):
+        """Обновление несуществующего сценария — 404 (цель существует)."""
+        await _create_target(client, "WS1", "/ws1")
+        resp = await client.put(
+            "/api/scenarios/99999", json={"name": "X", "socket": "WS1", "rules": []}
+        )
         assert resp.status_code == 404
 
-    async def test_delete_nonexistent_rule_404(self, client):
-        """Удаление несуществующего правила — 404."""
-        resp = await client.delete("/api/rules/99999")
+    async def test_delete_nonexistent_scenario_404(self, client):
+        """Удаление несуществующего сценария — 404."""
+        resp = await client.delete("/api/scenarios/99999")
         assert resp.status_code == 404
 
     async def test_update_nonexistent_target_404(self, client):
@@ -625,10 +667,10 @@ class TestGenerateRulesIntegration:
 # Cascade deletion flow
 # ===========================================================================
 class TestCascadeDeletion:
-    """Удаление цели каскадно удаляет правила."""
+    """Удаление цели каскадно удаляет её сценарии и правила (R-Q3)."""
 
-    async def test_delete_target_removes_rules_and_keeps_logs(self, client):
-        """Удаление цели: правила удаляются, логи остаются."""
+    async def test_delete_target_removes_scenarios_and_keeps_logs(self, client):
+        """Удаление цели: сценарии с правилами удаляются, логи остаются."""
         await _create_target(client, "WS1", "/ws1")
         await _create_rule(client, socket="WS1", rule_type="set_key", match_key="x", new_value="y")
         await _push_log(client, socket="WS1", changed=False)
@@ -637,9 +679,9 @@ class TestCascadeDeletion:
         resp = await client.delete("/api/settings/WS1")
         assert resp.status_code == 200
 
-        # Правила удалены.
-        rules = (await client.get("/api/rules")).json()
-        assert len(rules) == 0
+        # Сценарии и их правила удалены каскадно.
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert len(scenarios) == 0
 
         # Логи остались.
         logs = (await client.get("/api/logs")).json()
@@ -667,8 +709,8 @@ class TestCoreEndpoints:
         assert resp.status_code == 200
         assert resp.json() == {}
 
-    async def test_list_rules_empty(self, client):
-        resp = await client.get("/api/rules")
+    async def test_list_scenarios_empty(self, client):
+        resp = await client.get("/api/scenarios")
         assert resp.status_code == 200
         assert resp.json() == []
 

@@ -5,14 +5,14 @@
 Демо-режим решает это двумя частями:
 
 1. Сид (``DEMO=1``, вызывается из lifespan в main.py) — идемпотентно создаёт
-   демо-цель и одно правило ``replace_value``.
+   демо-цель и базовый сценарий с одним правилом ``replace_value``.
 2. Баннер пустого состояния в интерфейсе — объясняет, что подменяется только
    трафик настроенных целей, и создаёт ту же демо-цель одним кликом
    (``POST /api/demo/target``, routers/demo.py).
 
 Демо-объекты явно помечены префиксом ``[DEMO]`` в имени цели (единственное
 «именное» поле в settings) — их не спутать с боевыми и легко удалить
-обычными средствами вместе с правилами.
+обычными средствами вместе со сценариями (каскад, миграция 003).
 
 Демо-эндпоинт ``GET /api/demo/payload`` отдаёт статический JSON (см.
 ``DEMO_PAYLOAD``). Запрос через прокси изнутри compose-сети:
@@ -47,8 +47,8 @@ DEMO_PAYLOAD = {
     "status": "original",
 }
 
-# Одно правило replace_value — демонстрирует модификацию проходящего трафика.
-# Направление response: демо-запрос — это GET без тела запроса.
+# Одно правило replace_value в базовом сценарии — демонстрирует модификацию
+# проходящего трафика. Направление response: демо-запрос — это GET без тела.
 DEMO_RULE = {
     "rule_type": "replace_value",
     "match_key": None,
@@ -61,16 +61,17 @@ DEMO_RULE = {
 
 
 async def ensure_demo_seed(pool: asyncpg.Pool) -> dict:
-    """Идемпотентно создать демо-цель и демо-правило.
+    """Идемпотентно создать демо-цель и базовый сценарий с демо-правилом.
 
-    Повторный запуск не дублирует объекты: существующая цель не
-    пересоздаётся; отсутствующее правило восстанавливается (например, если
-    пользователь удалил правило, но оставил цель). Цель и правило
+    Повторный запуск не дублирует объекты: существующая цель и базовый
+    сценарий не пересоздаются; отсутствующее правило восстанавливается
+    (например, если пользователь удалил правило, но оставил цель). Объекты
     создаются одной транзакцией — частичного состояния не остаётся.
 
     Возвращает ``{"created": bool, "setting": {...}, "rules": [...]}``;
     ``created`` отражает создание цели именно этим вызовом (при гонке
-    параллельных сидов проигравший получает created=False).
+    параллельных сидов проигравший получает created=False). Форма ответа
+    сохранена ради совместимости с баннером пустого состояния.
     """
     created = False
     try:
@@ -84,19 +85,34 @@ async def ensure_demo_seed(pool: asyncpg.Pool) -> dict:
                     DEMO_URL_MATCH,
                 )
                 created = True
-            rule_id = await conn.fetchval(
-                """SELECT id FROM rules
-                   WHERE socket = $1 AND rule_type = $2 AND match_value = $3""",
+            scenario_id = await conn.fetchval(
+                "SELECT id FROM scenarios WHERE socket = $1 AND is_base ORDER BY id LIMIT 1",
                 DEMO_SOCKET,
+            )
+            if scenario_id is None:
+                scenario_id = await conn.fetchval(
+                    """INSERT INTO scenarios (name, description, socket, status, is_base)
+                       VALUES ($1, '', $2, 'active', TRUE)
+                       RETURNING id""",
+                    f"Базовые правила · {DEMO_SOCKET}",
+                    DEMO_SOCKET,
+                )
+            rule_id = await conn.fetchval(
+                """SELECT id FROM scenario_rules
+                   WHERE scenario_id = $1 AND rule_type = $2 AND match_value = $3""",
+                scenario_id,
                 DEMO_RULE["rule_type"],
                 DEMO_RULE["match_value"],
             )
             if rule_id is None:
                 await conn.execute(
-                    """INSERT INTO rules (socket, rule_type, match_key, match_value,
-                                          new_value, value_type, direction, enabled)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
-                    DEMO_SOCKET,
+                    """INSERT INTO scenario_rules (scenario_id, rule_type, match_key,
+                                                   match_value, new_value, value_type,
+                                                   direction, enabled, order_index)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                               COALESCE((SELECT MAX(order_index) FROM scenario_rules
+                                         WHERE scenario_id = $1), -1) + 1)""",
+                    scenario_id,
                     DEMO_RULE["rule_type"],
                     DEMO_RULE["match_key"],
                     DEMO_RULE["match_value"],
@@ -106,12 +122,21 @@ async def ensure_demo_seed(pool: asyncpg.Pool) -> dict:
                     DEMO_RULE["enabled"],
                 )
     except asyncpg.UniqueViolationError:
-        # Гонка параллельных сидов: цель уже создана конкурентом.
+        # Гонка параллельных сидов: цель/сценарий уже созданы конкурентом.
         pass
 
     setting_row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", DEMO_SOCKET)
-    rule_rows = await pool.fetch("SELECT * FROM rules WHERE socket = $1 ORDER BY id", DEMO_SOCKET)
     assert setting_row is not None
+    scenario_row = await pool.fetchrow(
+        "SELECT id FROM scenarios WHERE socket = $1 AND is_base ORDER BY id LIMIT 1",
+        DEMO_SOCKET,
+    )
+    rule_rows = []
+    if scenario_row is not None:
+        rule_rows = await pool.fetch(
+            "SELECT * FROM scenario_rules WHERE scenario_id = $1 ORDER BY order_index",
+            scenario_row["id"],
+        )
     return {
         "created": created,
         "setting": row_to_dict(setting_row),

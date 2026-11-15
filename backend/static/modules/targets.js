@@ -6,7 +6,7 @@ import { t, getLang } from "./i18n.js";
 import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget, skeletonRows } from "./utils.js";
 import { detectConflicts, buildConflictToast, buildConflictTooltip } from "./conflicts.js";
 import { SORT_KEYS, ariaSortValue, loadSort, nextSortState, saveSort } from "./targetSorting.js";
-import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, movedOrder, SECTION_NAME_MAX } from "./targetsCore.js";
+import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, movedOrder, countScenariosOf, SECTION_NAME_MAX } from "./targetsCore.js";
 import { loadSections, sectionNameById, sectionById, createSection, renameSection, deleteSection, reorderSections } from "./sections.js";
 import { initTargetsMass, syncSelectionUI, runMassAction, onRowCheckChange, onBulkCheckChange } from "./targetsMass.js";
 import { initTargetsDnd, createDndState, isDragging, attachDragHandlers, dragHandleHtml, appendKbdHint } from "./targetsDnd.js";
@@ -105,14 +105,15 @@ export async function fetchTargets() {
   state.settingsMap = state.targetsByName;               // 3. алиас ТОЙ ЖЕ ссылкой (не копия!) —
                                                          //    используется другими вкладками
 
-  if (!state.ruleSocket || !state.targetsByName[state.ruleSocket]) {
-    state.ruleSocket = targets.length ? targets[0].socket : "";   // 4. guard вкладки «Правила»
+  // 4. guard фильтра вкладки «Сценарии» (R-Q4): удалённая цель не должна
+  //    оставлять фильтр на несуществующем socket; "" = все цели.
+  if (state.scenFilterSocket && !state.targetsByName[state.scenFilterSocket]) {
+    state.scenFilterSocket = "";
   }
 
-  fillTargetSelects();                                   // 5. заполняет #fltSocket (Трафик,
-                                                         //    index.html:202), #ruleSocket (Правила,
-                                                         //    :287), #msgSocket (Шаблоны, :330)
-                                                         //    — targets.js:63-71
+  fillTargetSelects();                                   // 5. заполняет #fltSocket (Трафик),
+                                                         //    #scenFilterSocket (Сценарии),
+                                                         //    #msgSocket (Шаблоны)
   window.renderTrafficRail();                            // 6. лента трафика (глобаль из traffic.js,
                                                          //    импортируется в app.js:10)
 }
@@ -131,8 +132,8 @@ export function fillTargetSelects() {
   const opts = state.targets.map(targetOption).join("");
   const flt = $("#fltSocket");
   if (flt) { const v = flt.value; flt.innerHTML = `<option value="">${esc(t("logs.allTargets"))}</option>` + opts; flt.value = v; }
-  const rule = $("#ruleSocket");
-  if (rule) { rule.innerHTML = opts; rule.value = state.ruleSocket; }
+  const scen = $("#scenFilterSocket");
+  if (scen) { scen.innerHTML = `<option value="">${esc(t("scen.filterAll"))}</option>` + opts; scen.value = state.scenFilterSocket; }
   const msg = $("#msgSocket");
   if (msg) { const v = msg.value; msg.innerHTML = `<option value="">${esc(t("tpl.targetOpt"))}</option>` + opts; msg.value = v; }
   syncNewTargetSectionField();
@@ -239,11 +240,11 @@ export function restoreDrafts(panel) {
 /**
  * Генерирует HTML строки цели (без навешивания слушателей — делегирование P2).
  * @param {object} setting объект цели
- * @param {Array} rules правила этой цели
+ * @param {Array} scenarios сценарии этой цели (колонка «Сценариев», R-Q4)
  * @param {Array} conflicts пересечения
- * @param {object} ctx = { hasSections, sections, selected, rulesCount, draft }
+ * @param {object} ctx = { hasSections, sections, selected, scenariosCount, draft }
  */
-export function targetRow(setting, rules, conflicts, ctx) {
+export function targetRow(setting, scenarios, conflicts, ctx) {
   const socket = setting.socket;
   const kind = setting.kind || "ws";
   const isEnabled = !!setting.enabled;
@@ -323,14 +324,14 @@ export function targetRow(setting, rules, conflicts, ctx) {
            </select>`
         : `<span class="text-slate-600 text-sm">—</span>`}
     </td>
-    <td class="px-3 py-2.5 align-top text-sm text-slate-400 tabular-nums">${rules.length}</td>
+    <td class="px-3 py-2.5 align-top text-sm text-slate-400 tabular-nums">${scenarios.length}</td>
     ${sectionTd}
     <td class="px-3 py-2.5 align-top">
       <div class="flex items-center gap-1.5 flex-wrap">
         ${isEnabled
           ? `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30" title="${esc(t("targets.disableSubTitle"))}">⏸</button>`
           : `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30" title="${esc(t("targets.enableSubTitle"))}">▶</button>`}
-        <button data-openrules="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" title="${esc(t("targets.openRulesTitle"))}">${esc(t("targets.openRules"))}</button>
+        <button data-openscenarios="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" title="${esc(t("targets.openScenariosTitle"))}">${esc(t("targets.openScenarios"))}</button>
         <button data-savesetting="${esc(socket)}" disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rules.saveTarget"))}</button>
         <button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
       </div>
@@ -437,12 +438,12 @@ function attachTableListeners(table) {
       handleDeleteTarget(socket);
       return;
     }
-    // Открыть правила
-    const rulesBtn = e.target.closest("[data-openrules]");
-    if (rulesBtn) {
-      const socket = rulesBtn.getAttribute("data-openrules");
-      state.ruleSocket = socket;
-      window.setTab("rules");
+    // Открыть сценарии цели (R-Q4): вкладка «Сценарии» с фильтром по цели.
+    // Значение #scenFilterSocket синхронизирует fillTargetSelects (шаг 5).
+    const scenBtn = e.target.closest("[data-openscenarios]");
+    if (scenBtn) {
+      state.scenFilterSocket = scenBtn.getAttribute("data-openscenarios");
+      window.setTab("scenarios");
       return;
     }
     // --- CRUD секций (TASK-018, UX §4.4…§4.7) ---
@@ -539,10 +540,12 @@ async function handleToggleEnabled(socket) {
 }
 
 async function handleDeleteTarget(socket) {
-  if (!(await confirmDialog(t("rules.delTargetConfirm", { name: socket })))) return;
+  // R-Q3: цель удаляется каскадно со сценариями — confirm называет их число.
+  const n = countScenariosOf(state.scenarios, [socket]);
+  if (!(await confirmDialog(t("rules.delTargetConfirm", { name: socket, n })))) return;
   try {
     await api(`/api/settings/${encodeURIComponent(socket)}`, { method: "DELETE" });
-    state.ruleSocket = "";
+    if (state.scenFilterSocket === socket) state.scenFilterSocket = "";
     toast(t("rules.targetDeleted", { name: socket }));
     loadTargetsView();
   } catch (e) {
@@ -605,7 +608,7 @@ function sortTh(key) {
  * При 0 секций: один <tbody>, без заголовков групп, без колонки «Секция»,
  * без ручек ⠿, порядок строк = серверный (ORDER BY socket).
  */
-export function renderTargetsTable(panel, groups, rules, cmap) {
+export function renderTargetsTable(panel, groups, scenarios, cmap) {
   const hasSections = state.sections.length > 0;
   const COLS = hasSections ? 8 : 7;
 
@@ -624,7 +627,7 @@ export function renderTargetsTable(panel, groups, rules, cmap) {
     ${sortTh("socket")}
     ${sortTh("url_match")}
     <th class="px-3 py-2.5 font-medium whitespace-nowrap" scope="col">${esc(t("targets.colMethod"))}</th>
-    <th class="px-3 py-2.5 font-medium whitespace-nowrap" scope="col">${esc(t("targets.colRules"))}</th>
+    <th class="px-3 py-2.5 font-medium whitespace-nowrap" scope="col">${esc(t("targets.colScenarios"))}</th>
     ${sectionTh}
     ${sortTh("status")}
   </tr>`;
@@ -636,15 +639,15 @@ export function renderTargetsTable(panel, groups, rules, cmap) {
     const tbody = el("tbody");
     const items = groups[0] ? groups[0].items : [];
     for (const tgt of items) {
-      const tgtRules = rules.filter((r) => r.socket === tgt.socket);
+      const tgtScenarios = scenarios.filter((s) => s.socket === tgt.socket);
       const ctx = {
         hasSections: false,
         sections: [],
         selected: state.targetSelection.has(tgt.socket),
-        rulesCount: tgtRules.length,
+        scenariosCount: tgtScenarios.length,
         draft: state.targetDrafts[tgt.socket] || null,
       };
-      tbody.appendChild(targetRow(tgt, tgtRules, cmap[tgt.socket] || [], ctx));
+      tbody.appendChild(targetRow(tgt, tgtScenarios, cmap[tgt.socket] || [], ctx));
     }
     table.appendChild(tbody);
   } else {
@@ -714,15 +717,15 @@ export function renderTargetsTable(panel, groups, rules, cmap) {
 
       // Строки целей
       for (const tgt of group.items) {
-        const tgtRules = rules.filter((r) => r.socket === tgt.socket);
+        const tgtScenarios = scenarios.filter((s) => s.socket === tgt.socket);
         const ctx = {
           hasSections: true,
           sections: state.sections,
           selected: state.targetSelection.has(tgt.socket),
-          rulesCount: tgtRules.length,
+          scenariosCount: tgtScenarios.length,
           draft: state.targetDrafts[tgt.socket] || null,
         };
-        tbody.appendChild(targetRow(tgt, tgtRules, cmap[tgt.socket] || [], ctx));
+        tbody.appendChild(targetRow(tgt, tgtScenarios, cmap[tgt.socket] || [], ctx));
       }
       table.appendChild(tbody);
     }
@@ -761,7 +764,7 @@ function renderTargetsFromState(panel, focusSelector) {
   // шаг 5 нормативного syncSelectionUI (UX §7.5) — единственное место, где узел
   // панели появляется и исчезает, иначе два пути создания разошлись бы.
   const cmap = conflictsMapOf(state.targets);
-  renderTargetsTable(panel, groups, state.rulesData, cmap);
+  renderTargetsTable(panel, groups, state.scenarios, cmap);
 
   // Шаг 13: restoreDrafts ПОСЛЕ рендера (ЛОВУШКА 4)
   restoreDrafts(panel);
@@ -1397,7 +1400,7 @@ export async function loadTargetsView() {
     if (ds && ds.savesetting) focusSelector = `[data-savesetting="${cssEsc(ds.savesetting)}"]`;
     else if (ds && ds.toggleenabled) focusSelector = `[data-toggleenabled="${cssEsc(ds.toggleenabled)}"]`;
     else if (ds && ds.deltarget) focusSelector = `[data-deltarget="${cssEsc(ds.deltarget)}"]`;
-    else if (ds && ds.openrules) focusSelector = `[data-openrules="${cssEsc(ds.openrules)}"]`;
+    else if (ds && ds.openscenarios) focusSelector = `[data-openscenarios="${cssEsc(ds.openscenarios)}"]`;
     else if (ds && ds.url) focusSelector = `input[data-url="${cssEsc(ds.url)}"]`;
     else if (ds && ds.section) focusSelector = `select[data-section="${cssEsc(ds.section)}"]`;
     // Ручка ⠿ — §8.8: после перерисовки, вызванной DnD, фокус возвращается на
@@ -1417,15 +1420,15 @@ export async function loadTargetsView() {
 
   try {
     // Шаг 5: три запроса параллельно (ЛОВУШКА 5, TSM-006, К-11)
-    const [, rules, sections] = await Promise.all([
+    const [, scenarios, sections] = await Promise.all([
       fetchTargets(),
-      api("/api/rules"),
+      api("/api/scenarios"),
       loadSections(),
     ]);
 
     // Шаг 6
     state.sections = sections;
-    state.rulesData = rules;
+    state.scenarios = scenarios;
     // ПОРЯДОК КРИТИЧЕН (ловушка, найденная гейтом Волны 9): `fetchTargets()` из
     // шага 5 вызывает `fillTargetSelects()` → `syncNewTargetSectionField()`, но
     // `state.sections` в тот момент ещё ПРЕЖНИЙ. Без явного повторного вызова

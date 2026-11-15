@@ -39,6 +39,10 @@ export function msgNew() {
   setTplEditorValue($("#msgRaw"), "");
   setTplEditorValue($("#msgEdited"), "");
   $("#msgChangedCount").textContent = "";
+  // R-Q6: приёмник генерации сбрасывается на «базовый» вместе с целью.
+  const scenSel = $("#msgScenario");
+  if (scenSel) scenSel.value = "";
+  fillScenarioSelect();
 }
 
 export async function saveMessage() {
@@ -94,12 +98,47 @@ export async function saveMessage() {
   }
 }
 
-async function genRulesForId(id) {
+// ---------------------------------------------------------------------------
+// Сценарий-приёмник генерации (R-Q6): базовый или выбранный
+// ---------------------------------------------------------------------------
+// Пустое значение = базовый сценарий цели: сервер создаёт его сам, если ещё
+// нет (`ensure_base_scenario`). В списке — только сценарии выбранной цели.
+export function fillScenarioSelect() {
+  const sel = $("#msgScenario");
+  if (!sel) return;
+  const socket = $("#msgSocket").value;
+  const prev = sel.value;
+  const list = (state.scenarios || []).filter((s) => s.socket === socket);
+  sel.innerHTML = `<option value="">${esc(t("tpl.scenarioBase"))}</option>`
+    + list.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "";
+  sel.disabled = !socket;
+}
+
+function selectedScenarioId() {
+  const sel = $("#msgScenario");
+  return sel ? sel.value : "";
+}
+
+// После генерации сервер мог создать базовый сценарий — обновить список.
+// Сбой не блокирует действие пользователя: правила уже созданы.
+async function refreshScenarioOptions() {
+  try {
+    state.scenarios = await api("/api/scenarios");
+    fillScenarioSelect();
+  } catch (e) {
+    console.error("Список сценариев не обновлён:", e);
+  }
+}
+
+async function genRulesForId(id, scenarioId, mode = "path") {
   try {
     // Шаблон целиком → правила (all=true): правило создаётся даже без правок.
-    const res = await api(`/api/messages/${id}/generate-rules?all=${state.genAllFields}`, { method: "POST" });
+    const scen = scenarioId ? `&scenario_id=${scenarioId}` : "";
+    const res = await api(`/api/messages/${id}/generate-rules?all=${state.genAllFields}${scen}&mode=${mode}`, { method: "POST" });
     if (res.created > 0) toast(t("gen.created", { n: res.created }));
     else toast(t("gen.noChanges"), "info");
+    await refreshScenarioOptions();
   } catch (e) {
     toast(e.message, "err");
   }
@@ -110,19 +149,23 @@ export async function genRulesFromEditor() {
     toast(t("gen.selectTarget"), "err");
     return;
   }
+  // Значение читается ДО saveMessage(): он вызывает msgNew() и очищает форму.
+  const scenarioId = selectedScenarioId();
   const id = await saveMessage();
-  if (id) await genRulesForId(id);
+  if (id) await genRulesForId(id, scenarioId);
 }
 
-// Вкладка «Сообщения»: сохранить шаблон и создать правило полной подмены тела.
+// Вкладка «Шаблоны»: сохранить шаблон и создать правило полной подмены тела.
+// mode=body берёт тело и направление из сохранённого сообщения — то же, что
+// делал прежний POST /api/rules (set_body), но внутри выбранного сценария.
 export async function bodyRuleFromEditor() {
-  const socket = $("#msgSocket").value;
-  if (!socket) {
+  if (!$("#msgSocket").value) {
     toast(t("gen.selectTarget"), "err");
     return;
   }
+  const scenarioId = selectedScenarioId();
   const id = await saveMessage();
-  if (id) await window.createBodyRule(socket, $("#msgDirection").value || "response", editor.current);
+  if (id) await genRulesForId(id, scenarioId, "body");
 }
 
 export function loadMessageIntoEditor(m) {
@@ -132,6 +175,7 @@ export function loadMessageIntoEditor(m) {
   editor.rawFlat = flatten(editor.raw);
   $("#msgName").value = m.name;
   $("#msgSocket").value = m.socket || "";
+  fillScenarioSelect();
   // Обновить dropdown направлений в зависимости от типа цели.
   const kind = m.socket ? targetKind(m.socket) : "ws";
   const dirSel = $("#msgDirection");
@@ -184,7 +228,10 @@ export async function loadMessages() {
   const delAllBtn = $("#delAllTpls");
   list.innerHTML = skeletonRows(3);
   try {
-    const msgs = await api("/api/messages");
+    const [msgs, scenarios] = await Promise.all([api("/api/messages"), api("/api/scenarios")]);
+    state.messagesData = msgs;
+    state.scenarios = scenarios;
+    fillScenarioSelect();
     list.innerHTML = "";
     if (!msgs.length) {
       list.appendChild(el("div", "text-slate-500 text-sm", t("tpl.empty")));

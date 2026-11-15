@@ -1,8 +1,9 @@
 """Тесты демо-режима первого запуска (TASK-009).
 
 Покрытие:
-* идемпотентность сида (запуск дважды — одна цель и одно правило);
-* АПИ-тест структуры демо-цели/правила (критерий приёмки);
+* идемпотентность сида (запуск дважды — одна цель, один базовый сценарий
+  и одно правило в нём);
+* АПИ-тест структуры демо-цели/сценария/правила (критерий приёмки);
 * доступность демо-эндпоинта и его соответствие демо-правилу;
 * доказательство «вау»-момента: демо-правило действительно модифицирует
   демо-ответ (движок применения правил, как в аддоне).
@@ -36,7 +37,7 @@ if _mitm_dir not in sys.path:
 # --------------------------------------------------------------------------
 class TestDemoSeed:
     async def test_seed_creates_target_and_rule(self):
-        """Первый запуск сида создаёт демо-цель и одно правило."""
+        """Первый запуск сида создаёт демо-цель и базовый сценарий с правилом."""
         pool = await database.get_db()
         result = await ensure_demo_seed(pool)
 
@@ -50,12 +51,19 @@ class TestDemoSeed:
 
         assert len(result["rules"]) == 1
         rule = result["rules"][0]
-        assert rule["socket"] == DEMO_SOCKET
         assert rule["rule_type"] == "replace_value"
         assert rule["match_value"] == DEMO_RULE["match_value"]
         assert rule["new_value"] == DEMO_RULE["new_value"]
         assert rule["direction"] == "response"
         assert rule["enabled"] is True
+
+        # Правило живёт в базовом сценарии цели (is_base, active).
+        scenario = await pool.fetchrow("SELECT * FROM scenarios WHERE socket = $1", DEMO_SOCKET)
+        assert scenario is not None
+        assert scenario["is_base"] is True
+        assert scenario["status"] == "active"
+        assert scenario["name"] == f"Базовые правила · {DEMO_SOCKET}"
+        assert rule["scenario_id"] == scenario["id"]
 
     async def test_seed_idempotent(self):
         """Повторный запуск сида не дублирует объекты (критерий приёмки)."""
@@ -67,8 +75,10 @@ class TestDemoSeed:
         assert second["created"] is False
 
         settings = await pool.fetch("SELECT * FROM settings")
-        rules = await pool.fetch("SELECT * FROM rules")
+        scenarios = await pool.fetch("SELECT * FROM scenarios")
+        rules = await pool.fetch("SELECT * FROM scenario_rules")
         assert len(settings) == 1
+        assert len(scenarios) == 1
         assert len(rules) == 1
         # Цель не пересоздаётся — тот же socket и то же правило.
         assert second["setting"]["socket"] == first["setting"]["socket"]
@@ -78,7 +88,7 @@ class TestDemoSeed:
         """Сид восстанавливает правило, если его удалили, не дублируя цель."""
         pool = await database.get_db()
         await ensure_demo_seed(pool)
-        await pool.execute("DELETE FROM rules WHERE socket = $1", DEMO_SOCKET)
+        await pool.execute("DELETE FROM scenario_rules")
 
         result = await ensure_demo_seed(pool)
 
@@ -88,6 +98,19 @@ class TestDemoSeed:
             "SELECT COUNT(*) FROM settings WHERE socket = $1", DEMO_SOCKET
         )
         assert settings_count == 1
+
+    async def test_seed_restores_missing_base_scenario(self):
+        """Сид восстанавливает базовый сценарий вместе с правилом."""
+        pool = await database.get_db()
+        await ensure_demo_seed(pool)
+        await pool.execute("DELETE FROM scenarios")
+
+        result = await ensure_demo_seed(pool)
+
+        assert result["created"] is False
+        assert len(result["rules"]) == 1
+        scenarios_count = await pool.fetchval("SELECT COUNT(*) FROM scenarios")
+        assert scenarios_count == 1
 
 
 # --------------------------------------------------------------------------
@@ -119,8 +142,11 @@ class TestDemoApi:
         # Демо-объекты видны в общих списках АПИ.
         settings = (await client.get("/api/settings")).json()
         assert any(s["socket"] == DEMO_SOCKET for s in settings)
-        rules = (await client.get("/api/rules")).json()
-        assert any(r["socket"] == DEMO_SOCKET and r["rule_type"] == "replace_value" for r in rules)
+        scenarios = (await client.get("/api/scenarios")).json()
+        base = [s for s in scenarios if s["socket"] == DEMO_SOCKET and s["is_base"]]
+        assert len(base) == 1
+        assert base[0]["status"] == "active"
+        assert base[0]["rules_count"] == 1
 
     async def test_create_demo_target_idempotent(self, client):
         """Повторный POST не дублирует цель и сообщает created: false."""

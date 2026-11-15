@@ -571,20 +571,39 @@ class TestGetRulesCache:
 
 
 # ===========================================================================
-# build_internal_rules (services.py) — интеграция с форматом аддона
+# build_internal_rules + apply_scenario_overrides (services.py) — интеграция
+# с форматом аддона. После консолидации (миграция 003) сценарии — единственный
+# источник подмены; легаси-правила в тестах оборачиваются в базовый сценарий.
 # ===========================================================================
+def _merged(settings, rules=(), extra_scenarios=(), extra_rules=()):
+    """Сводка через новый конвейер: бакеты целей + правила сценариев.
+
+    Легаси-правила группируются в базовые сценарии по сокету с сохранением
+    порядка (паритет с миграцией 003: id → order_index).
+    """
+    from app.services import apply_scenario_overrides, build_internal_rules
+
+    grouped = build_internal_rules(settings)
+    scenarios = list(extra_scenarios)
+    scenario_rules = list(extra_rules)
+    by_socket: dict = {}
+    for r in rules:
+        by_socket.setdefault(r["socket"], []).append(r)
+    for i, (socket, rs) in enumerate(sorted(by_socket.items()), start=1):
+        sid = 1000 + i
+        scenarios.append({"id": sid, "socket": socket, "is_base": True})
+        for order_index, r in enumerate(rs):
+            scenario_rules.append({**r, "scenario_id": sid, "order_index": order_index})
+    return apply_scenario_overrides(grouped, scenarios, scenario_rules)
+
+
 class TestBuildInternalRules:
     """Построение сводки правил для аддона."""
 
     def test_empty_rules_and_settings(self):
-        from app.services import build_internal_rules
-
-        result = build_internal_rules([], [])
-        assert result == {}
+        assert _merged([], []) == {}
 
     def test_setting_without_rules(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "ws1",
@@ -594,15 +613,13 @@ class TestBuildInternalRules:
                 "method": None,
             },
         ]
-        result = build_internal_rules([], settings)
+        result = _merged(settings)
         assert "ws1" in result
         assert result["ws1"]["url_match"] == "example.com/ws"
         assert result["ws1"]["kind"] == "ws"
         assert result["ws1"]["response"]["set_keys"] == {}
 
     def test_set_key_rule_in_response(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "ws1",
@@ -624,12 +641,10 @@ class TestBuildInternalRules:
                 "enabled": True,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["ws1"]["response"]["set_keys"]["temp"] == 42
 
     def test_set_path_rule_in_request(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "api1",
@@ -651,12 +666,10 @@ class TestBuildInternalRules:
                 "enabled": True,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["api1"]["request"]["set_paths"]["data[0].value"] == 100
 
     def test_disabled_rule_excluded(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "ws1",
@@ -678,12 +691,10 @@ class TestBuildInternalRules:
                 "enabled": False,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["ws1"]["response"]["set_keys"] == {}
 
     def test_both_direction(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "api1",
@@ -705,13 +716,11 @@ class TestBuildInternalRules:
                 "enabled": True,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["api1"]["request"]["set_keys"]["flag"] is True
         assert result["api1"]["response"]["set_keys"]["flag"] is True
 
     def test_set_body_rule(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "ws1",
@@ -733,12 +742,10 @@ class TestBuildInternalRules:
                 "enabled": True,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["ws1"]["response"]["body"] == {"replaced": True}
 
     def test_replace_value_rule(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "ws1",
@@ -760,32 +767,38 @@ class TestBuildInternalRules:
                 "enabled": True,
             },
         ]
-        result = build_internal_rules(rules, settings)
+        result = _merged(settings, rules)
         assert result["ws1"]["response"]["replace_values"]["active"] == "inactive"
 
-    def test_rule_without_setting_creates_bucket(self):
-        """Правило без настройки создаёт bucket с пустым url_match."""
-        from app.services import build_internal_rules
+    def test_scenario_without_setting_is_programming_error(self):
+        """ARCH-010: бакет цели всегда есть (FK + миграция 003 архивирует
+        сиротские правила). Сценарий без цели — программная ошибка (KeyError),
+        защитный setdefault не добавляется."""
+        import pytest
 
-        rules = [
-            {
-                "socket": "orphan",
-                "rule_type": "set_key",
-                "match_key": "key",
-                "match_value": None,
-                "new_value": "val",
-                "value_type": "string",
-                "direction": "response",
-                "enabled": True,
-            },
-        ]
-        result = build_internal_rules(rules, [])
-        assert "orphan" in result
-        assert result["orphan"]["response"]["set_keys"]["key"] == "val"
+        from app.services import apply_scenario_overrides, build_internal_rules
+
+        grouped = build_internal_rules([])
+        with pytest.raises(KeyError):
+            apply_scenario_overrides(
+                grouped,
+                [{"id": 1, "socket": "orphan", "is_base": True}],
+                [
+                    {
+                        "scenario_id": 1,
+                        "rule_type": "set_key",
+                        "match_key": "key",
+                        "match_value": None,
+                        "new_value": "val",
+                        "value_type": "string",
+                        "direction": "response",
+                        "enabled": True,
+                        "order_index": 0,
+                    }
+                ],
+            )
 
     def test_http_method_preserved(self):
-        from app.services import build_internal_rules
-
         settings = [
             {
                 "socket": "api1",
@@ -795,5 +808,5 @@ class TestBuildInternalRules:
                 "method": "POST",
             },
         ]
-        result = build_internal_rules([], settings)
+        result = _merged(settings)
         assert result["api1"]["method"] == "POST"

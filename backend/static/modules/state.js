@@ -10,9 +10,8 @@ export const state = {
   paused: false,
   wsConnected: null, // состояние live-канала (для перерисовки при смене языка)
   filters: { socket: "", changedOnly: false, search: "", kind: "" },
-  ruleSocket: "",    // выбранная цель во вкладке «Правила»
-  rulesData: [],
   scenarios: [],     // список сценариев (вкладка «Сценарии»)
+  scenFilterSocket: "", // фильтр вкладки «Сценарии» по цели ("" = все цели, R-Q4)
   settingsMap: {},
   messagesData: [],
   targets: [],       // список целей (объекты settings)
@@ -43,6 +42,7 @@ export function setTab(name) {
   // Совместимость со старыми значениями localStorage
   if (name === "logs") name = "traffic";
   if (name === "messages") name = "templates";
+  if (name === "rules") name = "scenarios"; // вкладка «Правила» удалена (R-Q1)
   localStorage.setItem("wti_tab", name);
   // Уход с вкладки «Цели» снимает мультивыбор (FR-M-6, PD-07; UX §15.3 п.8).
   // targetDrafts намеренно НЕ очищается: черновики обязаны пережить переход
@@ -57,13 +57,11 @@ export function setTab(name) {
   $("#tab-traffic").classList.toggle("hidden", name !== "traffic");
   $("#tab-scenarios").classList.toggle("hidden", name !== "scenarios");
   $("#tab-targets").classList.toggle("hidden", name !== "targets");
-  $("#tab-rules").classList.toggle("hidden", name !== "rules");
   $("#tab-templates").classList.toggle("hidden", name !== "templates");
   $("#tab-help").classList.toggle("hidden", name !== "help");
   if (name === "traffic" && _tabCallbacks.traffic) _tabCallbacks.traffic();
   if (name === "scenarios" && _tabCallbacks.scenarios) _tabCallbacks.scenarios();
   if (name === "targets" && _tabCallbacks.targets) _tabCallbacks.targets();
-  if (name === "rules" && _tabCallbacks.rules) _tabCallbacks.rules();
   if (name === "templates" && _tabCallbacks.templates) _tabCallbacks.templates();
 }
 

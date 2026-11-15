@@ -33,11 +33,14 @@ def _new_bucket(url_match: str = "", enabled: bool = True, kind: str = "ws", met
     }
 
 
-def build_internal_rules(rules: list[dict], settings: list[dict]) -> dict:
+def build_internal_rules(settings: list[dict]) -> dict:
     """
     Сводка для аддона mitmproxy: по каждой цели — тип (ws/http),
-    URL-подстрока, метод (для http) и правила, разложенные по
+    URL-подстрока, метод (для http) и пустые слоты правил по
     направлениям request/response (set_keys / replace_values / set_paths).
+
+    Правила подмены добавляет только apply_scenario_overrides: сценарии —
+    единственный механизм подмены (миграция 003 удалила standalone rules).
     """
     grouped: dict[str, dict] = {}
     for s in settings:
@@ -47,40 +50,15 @@ def build_internal_rules(rules: list[dict], settings: list[dict]) -> dict:
             kind=s.get("kind") or "ws",
             method=s.get("method"),
         )
-
-    for r in rules:
-        if not r["enabled"]:
-            continue
-        socket = r["socket"]
-        bucket = grouped.setdefault(socket, _new_bucket())
-        casted = _cast_value(r["new_value"], r["value_type"])
-        direction = r.get("direction") or "both"
-        dirs = []
-        if direction in ("request", "both"):
-            dirs.append("request")
-        if direction in ("response", "both"):
-            dirs.append("response")
-        for d in dirs:
-            slot = bucket[d]
-            if r["rule_type"] == "set_key" and r["match_key"]:
-                slot["set_keys"][r["match_key"]] = casted
-            elif r["rule_type"] == "replace_value" and r["match_value"] is not None:
-                slot["replace_values"][r["match_value"]] = casted
-            elif r["rule_type"] == "set_path" and r["match_key"]:
-                slot["set_paths"][r["match_key"]] = casted
-            elif r["rule_type"] == "set_body":
-                # Полная подмена тела направления: последнее правило побеждает.
-                slot["body"] = casted
-
     return grouped
 
 
 def _assign_to_slot(slot: dict, r: dict, casted) -> None:
     """Записать одно правило в слот направления (set_keys/replace_values/…).
 
-    Пропуск правил с пустыми обязательными полями — по тем же правилам, что в
-    build_internal_rules: set_key/set_path требуют match_key, replace_value
-    требует match_value.
+    Правила с пустыми обязательными полями пропускаются: set_key/set_path
+    требуют match_key, replace_value требует match_value. Для set_body
+    последнее записанное правило побеждает (полная подмена тела).
     """
     if r["rule_type"] == "set_key" and r["match_key"]:
         slot["set_keys"][r["match_key"]] = casted
@@ -99,21 +77,22 @@ def apply_scenario_overrides(
 ) -> dict:
     """Примёржить правила активных сценариев к сводке build_internal_rules.
 
-    Детерминизм (арх. §6.2, FR-M4): сценарии обходятся по id ПО УБЫВАНИЮ,
-    правила внутри сценария — по order_index ПО ВОЗРАСТАНИЮ. Следствие:
-    меньший id сценария записывается последним и ВЫИГРЫВАЕТ конфликт на
-    уровне слота (решение BA); внутри сценария выигрывает правило с большим
-    order_index; правило любого активного сценария перезаписывает
-    standalone-правило в том же слоте (§6.4, рабочее допущение). Учитываются
-    только enabled=TRUE правила (выключенные игнорируются — паритет с rules);
-    сценарий без включённых правил не влияет на payload. Кастинг значений
-    (_cast_value) и раскладка по направлениям request/response/both идентичны
-    build_internal_rules.
+    Детерминизм (арх. §6.2, FR-M4): сначала применяются базовые сценарии
+    (is_base=TRUE, контейнеры мигрированных standalone-правил), затем
+    пользовательские; внутри каждой группы — по id ПО УБЫВАНИЮ, правила
+    внутри сценария — по order_index ПО ВОЗРАСТАНИЮ. Следствие: меньший id
+    сценария записывается последним и ВЫИГРЫВАЕТ конфликт на уровне слота;
+    внутри сценария выигрывает правило с большим order_index; правило
+    пользовательского сценария всегда перезаписывает правило базового в том
+    же слоте (паритет с прежним «сценарии поверх standalone-правил»).
+    Учитываются только enabled=TRUE правила; сценарий без включённых правил
+    не влияет на payload. Кастинг значений (_cast_value) и раскладка по
+    направлениям request/response/both неизменны.
 
     Инвариант ARCH-010: сокет активного сценария всегда присутствует в
-    grouped (FK RESTRICT + build_internal_rules создаёт бакет для каждой цели
-    из settings). Отсутствие бакета — программная ошибка (KeyError); защитный
-    setdefault не добавляется.
+    grouped (FK на settings.socket + build_internal_rules создаёт бакет для
+    каждой цели из settings). Отсутствие бакета — программная ошибка
+    (KeyError); защитный setdefault не добавляется.
     """
     # Правила по сценариям; внутри сценария — по order_index по возрастанию.
     rules_by_scenario: dict[int, list[dict]] = {}
@@ -122,8 +101,9 @@ def apply_scenario_overrides(
     for rules in rules_by_scenario.values():
         rules.sort(key=lambda r: r["order_index"])
 
-    # Сценарии по id по убыванию: меньший id записывается последним → выигрывает.
-    for scenario in sorted(scenarios, key=lambda s: s["id"], reverse=True):
+    # Базовые сценарии первыми, затем пользовательские; внутри группы —
+    # по id по убыванию: меньший id записывается последним → выигрывает.
+    for scenario in sorted(scenarios, key=lambda s: (0 if s.get("is_base") else 1, -s["id"])):
         bucket = grouped[scenario["socket"]]  # ARCH-010: бакет всегда есть
         for r in rules_by_scenario.get(scenario["id"], []):
             if not r["enabled"]:

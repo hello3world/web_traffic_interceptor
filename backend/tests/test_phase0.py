@@ -21,7 +21,7 @@ class TestAuthMiddleware:
 
     async def test_no_auth_passes_when_token_not_set(self, client):
         """Когда API_TOKEN не задан — все запросы проходят без auth."""
-        resp = await client.get("/api/rules")
+        resp = await client.get("/api/scenarios")
         assert resp.status_code == 200
 
     async def test_config_endpoint_no_auth(self, client):
@@ -74,14 +74,14 @@ class TestAuthMiddlewareWithToken:
 
     async def test_unauthenticated_request_rejected(self, auth_client):
         """Запрос без токена возвращает 401."""
-        resp = await auth_client.get("/api/rules")
+        resp = await auth_client.get("/api/scenarios")
         assert resp.status_code == 401
         assert resp.json()["detail"] == "unauthorized"
 
     async def test_wrong_token_rejected(self, auth_client):
         """Неверный токен возвращает 401."""
         resp = await auth_client.get(
-            "/api/rules",
+            "/api/scenarios",
             headers={"Authorization": "Bearer wrong-token"},
         )
         assert resp.status_code == 401
@@ -89,7 +89,7 @@ class TestAuthMiddlewareWithToken:
     async def test_correct_token_accepted(self, auth_client):
         """Верный токен пропускает запрос."""
         resp = await auth_client.get(
-            "/api/rules",
+            "/api/scenarios",
             headers={"Authorization": "Bearer test-secret-token"},
         )
         assert resp.status_code == 200
@@ -159,17 +159,17 @@ class TestAuthMiddlewareWithToken:
 class TestSecurityHeaders:
     async def test_x_content_type_options(self, client):
         """X-Content-Type-Options: nosniff на всех ответах."""
-        resp = await client.get("/api/rules")
+        resp = await client.get("/api/scenarios")
         assert resp.headers.get("X-Content-Type-Options") == "nosniff"
 
     async def test_x_frame_options(self, client):
         """X-Frame-Options: DENY на всех ответах."""
-        resp = await client.get("/api/rules")
+        resp = await client.get("/api/scenarios")
         assert resp.headers.get("X-Frame-Options") == "DENY"
 
     async def test_referrer_policy(self, client):
         """Referrer-Policy: strict-origin-when-cross-origin на всех ответах."""
-        resp = await client.get("/api/rules")
+        resp = await client.get("/api/scenarios")
         assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
 
     async def test_no_cache_on_root(self, client):
@@ -185,7 +185,7 @@ class TestCORS:
     async def test_cors_preflight(self, client):
         """OPTIONS preflight-запрос возвращает CORS-заголовки."""
         resp = await client.options(
-            "/api/rules",
+            "/api/scenarios",
             headers={
                 "Origin": "http://localhost:8888",
                 "Access-Control-Request-Method": "GET",

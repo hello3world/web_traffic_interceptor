@@ -42,26 +42,10 @@ def row_to_dict(record: asyncpg.Record) -> dict:
 
 
 # -------------------------------------------------------------------------
-# Схема PostgreSQL
+# Схема PostgreSQL (легаси).
+# Таблица rules удалена миграцией 003: подмены живут только в scenario_rules.
 # -------------------------------------------------------------------------
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS rules (
-    id          SERIAL PRIMARY KEY,
-    socket      TEXT NOT NULL,
-    rule_type   TEXT NOT NULL CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body')),
-    match_key   TEXT,
-    match_value TEXT,
-    new_value   TEXT NOT NULL,
-    value_type  TEXT NOT NULL DEFAULT 'string'
-                CHECK (value_type IN ('string', 'number', 'boolean', 'json')),
-    direction   TEXT NOT NULL DEFAULT 'both'
-                CHECK (direction IN ('request', 'response', 'both')),
-    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
-    match_count INTEGER NOT NULL DEFAULT 0,
-    last_match_at TIMESTAMP
-);
-
 CREATE TABLE IF NOT EXISTS logs (
     id          SERIAL PRIMARY KEY,
     ts          TIMESTAMP NOT NULL DEFAULT NOW(),
@@ -102,8 +86,9 @@ CREATE TABLE IF NOT EXISTS messages (
 # Версионированные миграции (арх. §5, ADR-005)
 # -------------------------------------------------------------------------
 # Список только пополняется: применённые версии никогда не редактируются.
-# Легаси-таблицы описаны замороженными SCHEMA/_migrate(); новые объекты
-# добавляются только здесь.
+# Легаси-таблицы описаны SCHEMA/_migrate(); новые объекты добавляются только
+# здесь. Исключение — миграция 003 (Variant B): блоки таблицы rules удалены
+# из SCHEMA/_migrate, иначе DROP TABLE rules откатывался бы при каждом старте.
 MIGRATIONS: list[tuple[int, str, str]] = [
     (
         1,
@@ -177,7 +162,74 @@ CREATE INDEX IF NOT EXISTS idx_settings_section
     ON settings (section_id);
 """,
     ),
-    # будущие фазы добавляют (3, ...) — только append,
+    (
+        3,
+        "rules_to_scenarios",
+        """
+-- Миграция 003: консолидация подмены — standalone rules → сценарии.
+-- Аддитивна и идемпотентна; выполняется в одной транзакции.
+
+-- Диагностика матчей переезжает на правила сценариев.
+ALTER TABLE scenario_rules ADD COLUMN IF NOT EXISTS match_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scenario_rules ADD COLUMN IF NOT EXISTS last_match_at TIMESTAMP;
+
+-- Базовый сценарий цели: контейнер мигрированных standalone-правил.
+ALTER TABLE scenarios ADD COLUMN IF NOT EXISTS is_base BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Удаление цели каскадно удаляет её сценарии (отмена RESTRICT из ADR-004).
+ALTER TABLE scenarios DROP CONSTRAINT IF EXISTS scenarios_socket_fkey;
+ALTER TABLE scenarios ADD CONSTRAINT scenarios_socket_fkey
+    FOREIGN KEY (socket) REFERENCES settings(socket) ON DELETE CASCADE;
+
+DO $$
+DECLARE
+    t RECORD;
+    base_id INTEGER;
+    candidate TEXT;
+    suffix INTEGER;
+BEGIN
+    FOR t IN SELECT socket FROM settings LOOP
+        base_id := NULL;
+        SELECT id INTO base_id FROM scenarios
+            WHERE socket = t.socket AND is_base LIMIT 1;
+        IF base_id IS NOT NULL THEN
+            CONTINUE;
+        END IF;
+
+        -- Имя базового сценария; суффикс при коллизии с UNIQUE(name).
+        candidate := 'Базовые правила · ' || t.socket;
+        suffix := 1;
+        WHILE EXISTS (SELECT 1 FROM scenarios WHERE name = candidate) LOOP
+            suffix := suffix + 1;
+            candidate := 'Базовые правила · ' || t.socket || ' (' || suffix || ')';
+        END LOOP;
+
+        INSERT INTO scenarios (name, description, socket, status, is_base)
+        VALUES (candidate, '', t.socket, 'active', TRUE)
+        RETURNING id INTO base_id;
+
+        -- Перенос правил: enabled и порядок (id → order_index) сохраняются.
+        IF to_regclass('public.rules') IS NOT NULL THEN
+            INSERT INTO scenario_rules (scenario_id, rule_type, match_key, match_value,
+                                        new_value, value_type, direction, enabled,
+                                        order_index, match_count, last_match_at)
+            SELECT base_id, rule_type, match_key, match_value, new_value, value_type,
+                   direction, enabled, ROW_NUMBER() OVER (ORDER BY id) - 1,
+                   match_count, last_match_at
+            FROM rules WHERE socket = t.socket;
+        END IF;
+    END LOOP;
+
+    -- Правила без цели (socket без FK) архивируются, затем таблица удаляется.
+    IF to_regclass('public.rules') IS NOT NULL THEN
+        CREATE TABLE IF NOT EXISTS rules_orphaned_003 AS
+            SELECT * FROM rules WHERE socket NOT IN (SELECT socket FROM settings);
+        DROP TABLE rules;
+    END IF;
+END $$;
+""",
+    ),
+    # будущие фазы добавляют (4, ...) — только append,
     # никогда правка применённых
 ]
 
@@ -251,74 +303,6 @@ async def _migrate(conn: asyncpg.Connection) -> None:
         await conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'websocket'")
     if "direction" not in mcols:
         await conn.execute("ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
-
-    # --- rules: rule_type CHECK (set_path) ---
-    # Получаем текущее определение CHECK-ограничения для rule_type.
-    rule_def_row = await conn.fetchrow(
-        "SELECT pg_catalog.pg_get_constraintdef(oid) AS def "
-        "FROM pg_constraint "
-        "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
-        "LIMIT 1"
-    )
-    rule_def = rule_def_row["def"] if rule_def_row else ""
-
-    if "set_path" not in rule_def:
-        # Пересоздать CHECK для rule_type с добавлением set_path
-        # Сначала удаляем старый CHECK
-        check_name_row = await conn.fetchrow(
-            "SELECT conname FROM pg_constraint "
-            "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
-            "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
-        )
-        if check_name_row:
-            await conn.execute(f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"')
-        await conn.execute(
-            "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
-            "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
-        )
-
-    # --- rules: direction ---
-    rcols = {
-        r["column_name"]
-        for r in await conn.fetch(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
-        )
-    }
-    if "direction" not in rcols:
-        await conn.execute("ALTER TABLE rules ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'")
-
-    # --- rules: set_body (добавить в CHECK, если ещё нет) ---
-    rule_def_row2 = await conn.fetchrow(
-        "SELECT pg_catalog.pg_get_constraintdef(oid) AS def "
-        "FROM pg_constraint "
-        "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
-        "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
-    )
-    rule_def2 = rule_def_row2["def"] if rule_def_row2 else ""
-    if "set_body" not in rule_def2:
-        check_name_row = await conn.fetchrow(
-            "SELECT conname FROM pg_constraint "
-            "WHERE conrelid = 'rules'::regclass AND contype = 'c' "
-            "AND pg_get_constraintdef(oid) LIKE '%rule_type%'"
-        )
-        if check_name_row:
-            await conn.execute(f'ALTER TABLE rules DROP CONSTRAINT "{check_name_row["conname"]}"')
-            await conn.execute(
-                "ALTER TABLE rules ADD CONSTRAINT rules_rule_type_check "
-                "CHECK (rule_type IN ('set_key', 'replace_value', 'set_path', 'set_body'))"
-            )
-
-    # --- rules: match_count + last_match_at ---
-    rcols2 = {
-        r["column_name"]
-        for r in await conn.fetch(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = 'rules'"
-        )
-    }
-    if "match_count" not in rcols2:
-        await conn.execute("ALTER TABLE rules ADD COLUMN match_count INTEGER NOT NULL DEFAULT 0")
-    if "last_match_at" not in rcols2:
-        await conn.execute("ALTER TABLE rules ADD COLUMN last_match_at TIMESTAMP")
 
     # Составной индекс для фильтрованных запросов логов (socket + kind + ts).
     await conn.execute(

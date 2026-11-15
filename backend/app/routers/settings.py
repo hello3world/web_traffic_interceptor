@@ -62,12 +62,8 @@ async def api_update_setting(socket: str, patch: SettingUpdate):
 @router.delete("/{socket:path}")
 async def api_delete_setting(socket: str):
     db = await database.get_db()
-    try:
-        ok = await crud.delete_setting(db, socket)
-    except crud.TargetHasScenariosError as exc:
-        # ADR-004: цель со сценариями не удаляется. Политика ARCH-001 —
-        # блокирует любой сценарий (активный или неактивный).
-        raise HTTPException(status_code=409, detail="target has scenarios") from exc
+    # Каскад (миграция 003): сценарии цели и их правила удаляются вместе с целью.
+    ok = await crud.delete_setting(db, socket)
     if not ok:
         raise HTTPException(status_code=404, detail="socket not found")
     return {"ok": True}

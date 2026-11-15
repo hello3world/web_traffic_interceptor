@@ -5,15 +5,14 @@ import { applyStaticI18n, toggleLang, t } from "./modules/i18n.js";
 import {
   $, el, esc, toast, confirmDialog, prettyJSON, highlightJSON,
   nameBadge, targetKind, dirLabel, dirOptions, cssEsc,
-  editor, ruleEditor, renderFieldsInto, syncTplHighlight, setTplEditorValue,
+  editor, syncTplHighlight, setTplEditorValue,
 } from "./modules/utils.js";
 import { renderTrafficRail, renderLogs, loadInitialLogs, connectWS, relativeTime } from "./modules/traffic.js";
-import { loadScenariosView, openScenarioEditor } from "./modules/scenarios.js";
-import { loadRules, renderRulesForSocket, loadRuleMessage, ruleMsgGenerate, ruleMsgBody, createBodyRule } from "./modules/rules.js";
+import { loadScenariosView, openScenarioEditor, renderScenariosList } from "./modules/scenarios.js";
 import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow, notifyTargetConflicts,
   toggleSectionForm, closeSectionForm, submitSectionForm, updateSectionNameCounter,
   isSectionRenameActive, cancelSectionRename, syncNewTargetSectionField } from "./modules/targets.js";
-import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount } from "./modules/templates.js";
+import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount, fillScenarioSelect } from "./modules/templates.js";
 import { initChangelog, loadVersionBadge, closeChangelog, isChangelogOpen } from "./modules/changelog.js";
 
 // ---------------------------------------------------------------------------
@@ -31,13 +30,6 @@ Object.assign(window, {
   relativeTime,
   // Scenarios
   loadScenariosView,
-  // Rules
-  loadRules,
-  renderRulesForSocket,
-  loadRuleMessage,
-  ruleMsgGenerate,
-  ruleMsgBody,
-  createBodyRule,
   // Targets
   loadTargets,
   fillTargetSelects,
@@ -74,7 +66,6 @@ function init() {
     traffic: renderTrafficRail,
     scenarios: loadScenariosView,
     targets: loadTargetsView,
-    rules: loadRules,
     templates: () => {
       loadMessages();
       // Вкладка стала видимой — пересчитать высоту редакторов шаблонов
@@ -112,7 +103,6 @@ function init() {
     if (active === "traffic") renderTrafficRail();
     if (active === "scenarios") loadScenariosView();
     if (active === "targets") loadTargetsView();
-    if (active === "rules") loadRules();
     if (active === "templates") loadMessages();
   };
 
@@ -145,8 +135,14 @@ function init() {
 
   // Вкладка «Сценарии»: «+ Новый сценарий» (модал-редактор — TASK-08).
   $("#btnNewScenario").addEventListener("click", () => openScenarioEditor(null));
+  // Фильтр списка сценариев по цели (R-Q4): значение хранится в state, чтобы
+  // пережить перерисовку и смену языка; список опций даёт fillTargetSelects.
+  $("#scenFilterSocket").addEventListener("change", (e) => {
+    state.scenFilterSocket = e.target.value;
+    renderScenariosList();
+  });
 
-  // Вкладка «Сообщения»
+  // Вкладка «Шаблоны»
   $("#msgNew").addEventListener("click", msgNew);
   $("#msgSave").addEventListener("click", saveMessage);
   $("#msgGen").addEventListener("click", genRulesFromEditor);
@@ -180,6 +176,8 @@ function init() {
     dirSel.innerHTML = dirOptions(kind);
     if ([...dirSel.options].some(o => o.value === curDir)) dirSel.value = curDir;
     else dirSel.value = "response";
+    // Сценарии-приёмники генерации зависят от выбранной цели (R-Q6).
+    fillScenarioSelect();
   });
 
   // Режим генерации правил: только изменённые поля (по умолчанию) или все поля шаблона.
@@ -189,22 +187,6 @@ function init() {
       document.querySelectorAll(".gen-all-chk").forEach((x) => (x.checked = state.genAllFields));
     })
   );
-
-  // Вкладка «Правила»: выбор цели и подтягивание сообщений
-  $("#ruleSocket").addEventListener("change", (e) => {
-    state.ruleSocket = e.target.value;
-    renderRulesForSocket();
-  });
-  $("#ruleMsgSelect").addEventListener("change", (e) => {
-    if (e.target.value) loadRuleMessage(e.target.value);
-    else $("#ruleMsgEditor").classList.add("hidden");
-  });
-  $("#ruleMsgGen").addEventListener("click", ruleMsgGenerate);
-  $("#ruleMsgBody").addEventListener("click", ruleMsgBody);
-  $("#ruleMsgClose").addEventListener("click", () => {
-    $("#ruleMsgEditor").classList.add("hidden");
-    $("#ruleMsgSelect").value = "";
-  });
 
   // Форма добавления цели
   $("#btnNewTarget").addEventListener("click", () => {
@@ -242,7 +224,6 @@ function init() {
       $("#ntUrl").value = "";
       if (sectionSel) sectionSel.value = "";
       $("#newTargetForm").classList.add("hidden");
-      state.ruleSocket = socket;
       toast(t("rules.targetCreated", { name: socket }));
       // T1: warn-toast, если новая цель пересекается с существующими (AC-1…AC-8).
       // Строго после успешного POST (AC-22); state.targets ещё без новой цели —
@@ -280,15 +261,9 @@ function init() {
     }
     if (e.key === "Escape") {
       if (isChangelogOpen()) { closeChangelog(); return; }
-      const ruleEd = $("#ruleMsgEditor");
-      if (ruleEd && !ruleEd.classList.contains("hidden")) {
-        ruleEd.classList.add("hidden");
-        $("#ruleMsgSelect").value = "";
-        return;
-      }
       // Нормативный приоритет Esc — UX §4.2, §15.2 п.3. Ветки (3) и (4)
-      // вставлены НИЖЕ isChangelogOpen() и ниже #ruleMsgEditor, ВЫШЕ
-      // #newTargetForm: AR-02/AR-03 запрещают менять существующие ветки.
+      // вставлены НИЖЕ isChangelogOpen(), ВЫШЕ #newTargetForm:
+      // AR-02/AR-03 запрещают менять существующие ветки.
       // (3) режим inline-переименования секции — «более глубокое» состояние
       //     (оно внутри таблицы), поэтому выход из него происходит первым.
       //     Если фокус в самом поле, Esc гасится ещё на <table> (targets.js,
@@ -305,10 +280,7 @@ function init() {
     }
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       const activeTab = localStorage.getItem("wti_tab") || "traffic";
-      if (activeTab === "rules") {
-        const f = document.querySelector("#socketsPanel form");
-        if (f) { e.preventDefault(); f.requestSubmit(); }
-      } else if (activeTab === "targets") {
+      if (activeTab === "targets") {
         // Форма секции проверяется РАНЬШЕ формы цели (§15.2 п.4): они взаимно
         // исключены (PD-18), но порядок гарантирует отправку нужной из них.
         const nsForm = $("#newSectionForm");

@@ -1,25 +1,27 @@
 # Модель домена — WebTraffic Interceptor
 
 **Статус:** FACT | **Подтверждённость:** Confirmed (database.py, models.py)
+**Версия модели:** 2.0.0 — standalone-правила удалены (миграция 003); подмена
+живёт только внутри сценариев.
 
 ---
 
 ## Обзор сущностей
 
 ```
-┌─────────────┐       1:N        ┌─────────────┐
-│   Target     │──────────────────│    Rule      │
-│  (settings)  │                  │   (rules)    │
-└─────────────┘                  └─────────────┘
+┌─────────────┐   1:N (CASCADE)  ┌─────────────┐  1:N (CASCADE) ┌────────────────┐
+│   Target    │─────────────────│  Scenario   │───────────────│  ScenarioRule  │
+│ (settings)  │                 │ (scenarios) │               │(scenario_rules)│
+└─────────────┘                 └─────────────┘               └────────────────┘
         ▲ N:1 (опционально, ON DELETE SET NULL)
 ┌─────────────┐
-│   Section    │
-│  (sections)  │
+│   Section   │
+│ (sections)  │
 └─────────────┘
 
 ┌─────────────┐                  ┌─────────────┐
-│  Message     │                  │    Log       │
-│ (messages)   │                  │   (logs)     │
+│  Message    │                  │    Log      │
+│ (messages)  │                  │   (logs)    │
 └─────────────┘                  └─────────────┘
 ```
 
@@ -42,7 +44,7 @@
 | `section_id` | INTEGER | Нет | FK → `sections.id`, `ON DELETE SET NULL`. NULL = цель вне групп («Без секции») |
 
 ### Relationships
-- **Has many** → Rules (по `socket`)
+- **Has many** → Scenarios (по `socket`, `ON DELETE CASCADE`)
 - **Has many** → Logs (по `socket`)
 - **Has many** → Messages (по `socket`, опционально)
 - **Optionally belongs to** → Section (по `section_id`, N:1, может быть NULL)
@@ -55,17 +57,22 @@ Not Exists → Created (POST /api/settings, опционально сразу с
            → Enabled (PUT)
            → Assigned to Section (PUT /api/settings/{socket} с section_id)
            → Released from Section (PUT с section_id = null)
-           → Deleted (DELETE /api/settings/{socket}, каскадное удаление правил)
+           → Deleted (DELETE /api/settings/{socket}, каскадное удаление сценариев
+                      и их правил; 200, защита 409 отменена в 2.0.0)
 ```
 
 ### Business Rules
 - Имя уникально (PRIMARY KEY).
-- При удалении все привязанные правила удаляются.
-- При `enabled=false` аддон пропускает трафик этой цели.
+- При удалении каскадно удаляются все сценарии цели и их правила. Подтверждение
+  (одиночное и массовое) сообщает число удаляемых сценариев.
+- Создание цели НЕ порождает базовый сценарий: он появляется при миграции 003
+  для уже существующих целей либо при генерации правил без явного сценария.
+- При `enabled=false` аддон пропускает трафик этой цели (мастер-рубильник
+  перехвата; сценарии при этом не применяются).
 - Для WS-целей `method` не используется (NULL).
 - `section_id` — только группировка в UI: на матчинг трафика и на выдачу правил
   аддону (`GET /api/internal/rules`) не влияет.
-- Удаление секции обнуляет `section_id` у её целей; сами цели и их правила
+- Удаление секции обнуляет `section_id` у её целей; сами цели и их сценарии
   сохраняются.
 - `section_id`, ссылающийся на несуществующую секцию, отклоняется (422).
 
@@ -145,39 +152,92 @@ Not Exists → Created (POST /api/sections, order_index = max+1)
 
 ---
 
-## Rule (Правило подмены)
+## Scenario (Сценарий подмены)
 
-**Таблица:** `rules`  
-**Назначение:** Конкретная подмена данных внутри перехваченного сообщения.
+**Таблица:** `scenarios`  
+**Назначение:** ЕДИНСТВЕННЫЙ механизм подмены данных (2.0.0): именованный
+переключаемый набор правил на одну цель. Standalone-правила (таблица `rules`,
+вкладка «Правила», `/api/rules*`) удалены миграцией 003.
 
 ### Атрибуты
 
 | Атрибут | Тип | Обязательный | Описание |
 |---------|-----|:---:|----------|
-| `id` | INTEGER (PK) | Авто | Уникальный ID |
-| `socket` | TEXT | Да | Имя цели-владельца |
+| `id` | SERIAL (PK) | Авто | Уникальный ID; участвует в детерминизме мёржа |
+| `name` | TEXT (UNIQUE) | Да | Имя сценария; дубликат → 409 |
+| `description` | TEXT | Нет | Описание (по умолчанию `''`) |
+| `socket` | TEXT (FK) | Да | Цель-владелец → `settings.socket`, `ON DELETE CASCADE` |
+| `status` | TEXT | Да | `inactive` / `active`; новый сценарий всегда `inactive` |
+| `is_base` | BOOLEAN | Да | TRUE = базовый сценарий цели (миграция 003, генерация по умолчанию) |
+| `project_id` | INTEGER | Нет | Зарезервировано (решение C1), не используется |
+| `created_at` / `updated_at` | TIMESTAMP | Авто | Метки времени |
+
+Производное поле API: `rules_count` в `GET /api/scenarios` (число правил сценария).
+
+### Relationships
+- **Belongs to** → Target (по `socket`, N:1, каскадное удаление)
+- **Has many** → ScenarioRule (по `scenario_id`, `ON DELETE CASCADE`)
+
+### Lifecycle
+```
+Created (POST /api/scenarios, status=inactive)
+  → Filled (PUT /api/scenarios/{id} — whole-document: метаданные + все правила)
+  → Activated (POST /api/scenarios/{id}/activate, идемпотентно)
+  → Applied (аддон мёржит правила активных сценариев в /api/internal/rules)
+  → Deactivated (POST /api/scenarios/{id}/deactivate, идемпотентно)
+  → Deleted (DELETE /api/scenarios/{id}; правила удаляются каскадом)
+```
+
+### Business Rules
+- На цель может быть несколько сценариев, в том числе несколько активных.
+- Базовый сценарий (`is_base=TRUE`) — один на цель, имя «Базовые правила · {цель}»,
+  статус `active`. Создаётся миграцией 003 для каждой существующей цели и
+  `crud.ensure_base_scenario()` при генерации правил без явного сценария.
+- Порядок мёржа: базовые сценарии → пользовательские; внутри группы по `id`
+  ПО УБЫВАНИЮ; правила по `order_index` ПО ВОЗРАСТАНИЮ. Меньший `id` выигрывает
+  конфликт слота; пользовательский сценарий всегда поверх базового.
+- `PUT` — полная замена набора правил (DELETE+INSERT). Счётчики
+  `match_count`/`last_match_at` сохраняются у правил с тем же ключом идентичности
+  `(rule_type, match_key, match_value, direction)`.
+- Секции к сценариям не применяются (R-Q5): группируются только цели.
+
+---
+
+## ScenarioRule (Правило внутри сценария)
+
+**Таблица:** `scenario_rules`  
+**Назначение:** Конкретная подмена данных внутри перехваченного сообщения.
+Отдельной сущности «правило цели» больше нет: правило всегда принадлежит
+сценарию и редактируется в его редакторе.
+
+### Атрибуты
+
+| Атрибут | Тип | Обязательный | Описание |
+|---------|-----|:---:|----------|
+| `id` | SERIAL (PK) | Авто | Уникальный ID |
+| `scenario_id` | INTEGER (FK) | Да | Сценарий-владелец, `ON DELETE CASCADE` |
 | `rule_type` | TEXT | Да | `set_key` / `replace_value` / `set_path` / `set_body` |
 | `match_key` | TEXT | Нет | Имя ключа (set_key) или путь (set_path) |
 | `match_value` | TEXT | Нет | Искомое значение (replace_value) |
 | `new_value` | TEXT | Да | Новое значение (или JSON тела для set_body) |
 | `value_type` | TEXT | Да | `string` / `number` / `boolean` / `json` |
 | `direction` | TEXT | Да | `request` / `response` / `both` |
-| `enabled` | INTEGER | Да | 1 = включено, 0 = выключено |
-| `created_at` | TEXT | Авто | Дата создания |
-| `match_count` | INTEGER | Авто | Количество срабатываний |
-| `last_match_at` | TEXT | Нет | Время последнего срабатывания |
+| `enabled` | BOOLEAN | Да | TRUE = включено |
+| `order_index` | INTEGER | Да | Порядок в редакторе и в мёрже (↑/↓) |
+| `match_count` | INTEGER | Авто | Количество срабатываний (миграция 003) |
+| `last_match_at` | TIMESTAMP | Нет | Время последнего срабатывания (миграция 003) |
 
 ### Relationships
-- **Belongs to** → Target (по `socket`)
+- **Belongs to** → Scenario (по `scenario_id`); цель достигается через сценарий.
 
 ### Lifecycle
 ```
-Created (POST /api/rules)
-  → Enabled (enabled=1)
-  → Applied (аддон применяет к трафику, match_count++)
-  → Disabled (enabled=0)
-  → Edited (PUT /api/rules/{id})
-  → Deleted (DELETE /api/rules/{id})
+Created (черновик редактора сценария → PUT /api/scenarios/{id})
+  → Enabled (enabled=TRUE)
+  → Applied (аддон применяет к трафику, match_count++ по правилу атрибуции)
+  → Disabled (enabled=FALSE)
+  → Edited / Reordered (PUT /api/scenarios/{id}, order_index)
+  → Deleted (поштучно в редакторе; каскадом при удалении сценария или цели)
 ```
 
 ### Business Rules
@@ -186,7 +246,13 @@ Created (POST /api/rules)
 - Тип `set_path` — точечная замена по пути.
 - Тип `set_body` — полная замена тела (наивысший приоритет).
 - `direction` определяет, к какому направлению применяется.
-- Disabled-правила исключаются из обработки.
+- Disabled-правила и правила неактивных сценариев исключаются из обработки.
+- Массовых действий над правилами внутри сценария НЕТ (R-Q6в): только поштучное
+  вкл/выкл, удаление и reorder ↑/↓.
+- Атрибуция `match_count`: инкремент получают enabled-правила ВСЕХ активных
+  сценариев цели, у которых `set_path.match_key ∈ changed_paths` либо `set_body`
+  при маркере `__body__`; `direction` игнорируется. `set_key` и `replace_value`
+  путей не дают и счётчик не увеличивают (паритет с 1.x).
 
 ---
 
@@ -211,7 +277,7 @@ Created (POST /api/rules)
 
 ### Relationships
 - **Optionally belongs to** → Target (по `socket`, может быть NULL)
-- **Generates** → Rules (set_path или set_body)
+- **Generates** → ScenarioRule (set_path или set_body) внутри сценария
 
 ### Lifecycle
 ```
@@ -219,14 +285,21 @@ Created (POST /api/messages)
   → Parsed (JSON разбирается в плоскую карту)
   → Edited (изменение полей в UI)
   → Saved (PUT /api/messages/{id})
-  → Rules Generated (POST /api/messages/{id}/generate-rules)
+  → Rules Generated (POST /api/messages/{id}/generate-rules?all=&scenario_id=&mode=)
   → Deleted (DELETE /api/messages/{id})
 ```
 
 ### Business Rules
 - `raw_json` и `edited_json` — оба валидные JSON-строки.
 - `kind` определяется автоматически по типу цели.
-- Генерация правил: сравнение raw и edited, создание set_path для изменённых (или всех) полей.
+- Генерация правил: сравнение raw и edited, создание set_path для изменённых
+  (`all=true` — всех) полей; `mode=body` — одно set_body из `edited_json`.
+- Правила создаются ТОЛЬКО внутри сценария: `scenario_id` не задан → базовый
+  сценарий цели сообщения (`ensure_base_scenario`); задан → сценарий той же цели
+  (иначе 400). Две точки входа: вкладка «Шаблоны» и редактор сценария.
+- Upsert внутри сценария: прежнее set_path с тем же путём и направлением (для
+  body — set_body того же направления) удаляется, новое встаёт в конец
+  (`order_index = MAX+1`). Счётчики сброшенных правил не переносятся.
 
 ---
 
@@ -262,7 +335,10 @@ Created (POST /api/internal/logs от аддона)
 
 ### Business Rules
 - Создаётся аддоном при каждом перехвате (WS-кадр, HTTP-запрос/ответ, WS connect/disconnect).
-- При `changed_paths` инкрементируется `match_count` соответствующих правил.
+- При `changed_paths` инкрементируется `match_count` правил сценариев: `set_path`
+  с совпавшим путём и `set_body` при маркере `__body__`, во всех активных
+  сценариях цели (BR-020). Само поле `changed_paths` в `logs` не хранится —
+  это транзитные данные аддона, используемые только для атрибуции.
 - Клиентский лимит: 500 записей в памяти UI.
 - Бэкенд не ограничивает количество записей в SQLite (нет ретеншна).
 
@@ -285,11 +361,11 @@ Created (POST /api/internal/logs от аддона)
 ```
 Трафик → mitmproxy
        → Расшифровка (TLS)
-       → Определение цели (url_match + kind + method)
+       → Определение цели (url_match + kind + method, только enabled-цели)
        → Парсинг JSON
-       → Применение правил (direction match)
+       → Применение правил активных сценариев цели (direction match)
        → Модификация (или пропуск)
-       → Логирование
+       → Логирование (+ атрибуция match_count)
        → Отправка далее (клиенту или серверу)
 ```
 
@@ -298,16 +374,16 @@ Created (POST /api/internal/logs от аддона)
 ## Взаимосвязи сущностей (ER-диаграмма)
 
 ```
-Target (settings)                    Rule (rules)
-┌───────────────┐                   ┌───────────────┐
-│ socket (PK)   │─── 1:N ──────────│ socket (FK)   │
-│ url_match     │                   │ id (PK)       │
-│ kind          │                   │ rule_type     │
-│ method        │                   │ direction     │
-│ enabled       │                   │ enabled       │
-│ section_id(FK)│                   │ match_count   │
-└───────┬───────┘                   └───────────────┘
-        │ N:1 (ON DELETE SET NULL)
+Target (settings)               Scenario (scenarios)          ScenarioRule (scenario_rules)
+┌───────────────┐              ┌───────────────┐             ┌────────────────┐
+│ socket (PK)   │─── 1:N ─────│ socket (FK)   │─── 1:N ────│ scenario_id(FK)│
+│ url_match     │   CASCADE    │ id (PK)       │   CASCADE   │ id (PK)        │
+│ kind          │              │ name (uq)     │             │ rule_type      │
+│ method        │              │ status        │             │ direction      │
+│ enabled       │              │ is_base       │             │ enabled        │
+│ section_id(FK)│              │ description   │             │ order_index    │
+└───────┬───────┘              └───────────────┘             │ match_count    │
+        │ N:1 (ON DELETE SET NULL)                           └────────────────┘
 ┌───────┴───────┐
 │ Section       │
 │ id (PK)       │
@@ -327,9 +403,9 @@ Message (messages)                  Log (logs)
 └───────────────┘                   │ kind          │
                                     └───────────────┘
 
-Message ──generates──→ Rule (set_path / set_body)
+Message ──generates──→ ScenarioRule (set_path / set_body) внутри сценария
 Target  ←───logs────── Log
-Target  ←───rules───── Rule
+Target  ←──scenarios── Scenario ←──rules── ScenarioRule
 Target  ←───grouped by─ Section (опционально, 0..1; NULL = «Без секции»)
 ```
 
@@ -337,7 +413,9 @@ Target  ←───grouped by─ Section (опционально, 0..1; NULL = 
 
 ## Концепция «Букет правил» (Internal Rules Bucket)
 
-**Источник:** `main.py:308-353`
+**Источник:** `services.py` — `build_internal_rules(settings)` +
+`apply_scenario_overrides(grouped, scenarios, scenario_rules)`; выдача —
+`GET /api/internal/rules` (имя и формат контракта аддона в 2.0.0 не менялись).
 
 Для каждой цели аддон получает структурированную сводку:
 
@@ -367,3 +445,11 @@ Target  ←───grouped by─ Section (опционально, 0..1; NULL = 
 - `request` — правила, применяемые к телу запроса.
 - `response` — правила, применяемые к телу ответа.
 - `body` (set_body) — полная замена, наивысший приоритет.
+- Единственный источник правил — активные сценарии цели (`status='active'`,
+  правила `enabled=TRUE`). Бакет создаётся для КАЖДОЙ цели из `settings`, даже
+  без сценариев; бакетов для несуществующих целей больше нет — это единственное
+  расхождение payload с 1.x (закреплено тестом эквивалентности).
+- Порядок мёржа: базовые сценарии → пользовательские, внутри группы `id` DESC,
+  правила `order_index` ASC (меньший `id` и больший `order_index` выигрывают).
+- Сценарий без цели в `settings` — программная ошибка (`KeyError`, ARCH-010),
+  а не повод создать catch-all бакет.

@@ -206,7 +206,6 @@
         <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic" data-i18n-title="tab.trafficTitle">Трафик</button>
         <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios" data-i18n-title="tab.scenariosTitle">Сценарии</button>
         <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets" data-i18n-title="tab.targetsTitle">Цели</button>
-        <button data-tab="rules" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.rules" data-i18n-title="tab.rulesTitle">Правила</button>
         <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates" data-i18n-title="tab.templatesTitle">Шаблоны</button>
         <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.help" data-i18n-title="tab.helpTitle">Помощь</button>
       </nav>
@@ -266,10 +265,16 @@
 
     <!-- ======================= СЦЕНАРИИ ======================= -->
     <section id="tab-scenarios" class="hidden">
-      <div class="flex items-center gap-3 mb-1">
+      <div class="flex flex-wrap items-center gap-3 mb-1">
         <button id="btnNewScenario" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="scen.new">+ Новый сценарий</button>
+        <label class="flex items-center gap-2 text-sm text-slate-400">
+          <span data-i18n="scen.filterLabel">Цель:</span>
+          <select id="scenFilterSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200 min-w-[220px]">
+            <option value="" data-i18n="scen.filterAll">Все цели</option>
+          </select>
+        </label>
       </div>
-      <p class="text-xs text-slate-500 mb-4" data-i18n="scen.hint">Сценарий — именованный набор правил. Тумблер применяет его поверх обычных правил цели (через 2–3 с); выключение возвращает трафик в исходное состояние.</p>
+      <p class="text-xs text-slate-500 mb-4" data-i18n="scen.hint">Сценарий — именованный набор правил подмены для цели и единственный механизм подмены. Тумблер применяет его через 2–3 с; выключение возвращает трафик в исходное состояние.</p>
       <div id="scenBannerWrap"></div>
       <div id="scenariosPanel"></div>
     </section>
@@ -333,46 +338,6 @@
       <div id="targetsPanel" class="space-y-4" aria-busy="false"></div>
     </section>
 
-    <!-- ======================= ПРАВИЛА ======================= -->
-    <section id="tab-rules" class="hidden">
-      <div class="flex flex-wrap items-center gap-3 mb-1">
-        <label class="flex items-center gap-2 text-sm text-slate-400">
-          <span data-i18n="rules.target">Цель:</span>
-          <select id="ruleSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200"></select>
-        </label>
-        <label class="flex items-center gap-2 text-sm text-slate-400">
-          <span data-i18n="rules.pullTemplate">Подтянуть шаблон:</span>
-          <select id="ruleMsgSelect" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200 min-w-[220px]">
-            <option value="" data-i18n="rules.savedTemplateOpt">— сохранённый шаблон —</option>
-          </select>
-        </label>
-      </div>
-
-      <p class="text-xs text-slate-500 mb-4" data-i18n="rules.hint">Правила подмены работают самостоятельно; активированные сценарии добавляются поверх них.</p>
-
-      <!-- Редактор полей подтянутого шаблона -->
-      <div id="ruleMsgEditor" class="hidden bg-panel border border-edge rounded-lg p-4 space-y-3 mb-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-sm text-slate-400" data-i18n="rules.templateLabel">Шаблон:</span>
-          <span id="ruleMsgTitle" class="text-sm font-medium text-slate-200"></span>
-          <span class="text-xs text-slate-500" data-i18n="rules.editHint">— поля шаблона; отредактируйте при необходимости и создайте правила set_path</span>
-          <button id="ruleMsgClose" class="ml-auto text-slate-500 hover:text-slate-300 text-sm">✕</button>
-        </div>
-        <div id="ruleMsgFields" class="space-y-1 max-h-[380px] overflow-auto"></div>
-        <div class="flex flex-wrap gap-2 pt-3 border-t border-edge items-center">
-          <button id="ruleMsgGen" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="rules.genFromTemplate">⚙ Создать правила из шаблона</button>
-          <button id="ruleMsgBody" class="px-3 py-1.5 rounded bg-fuchsia-600/80 hover:bg-fuchsia-600 text-white text-sm" data-i18n="rules.bodyFromTemplate" data-i18n-title="rules.bodyHint" title="Заменить всё тело ответа/запроса этим JSON целиком">⬇ Заменить тело целиком</button>
-          <label class="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer" data-i18n-title="rules.allFieldsHint">
-            <input class="gen-all-chk accent-emerald-500" type="checkbox" />
-            <span data-i18n="rules.allFieldsLabel">Все поля (не только изменённые)</span>
-          </label>
-          <span id="ruleMsgCount" class="text-xs text-slate-400 ml-auto"></span>
-        </div>
-      </div>
-
-      <div id="socketsPanel" class="grid gap-4"></div>
-    </section>
-
     <!-- ======================= ШАБЛОНЫ ======================= -->
     <section id="tab-templates" class="hidden">
       <div class="grid lg:grid-cols-2 gap-4">
@@ -383,6 +348,9 @@
                    class="flex-1 min-w-[160px] bg-panel2 border border-edge rounded px-3 py-1.5 text-sm text-slate-200" />
             <select id="msgSocket" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm">
               <option value="" data-i18n="tpl.targetOpt">цель</option>
+            </select>
+            <select id="msgScenario" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" data-i18n-title="tpl.scenarioHint" title="Сценарий, в который попадут созданные правила">
+              <option value="" data-i18n="tpl.scenarioBase">базовый сценарий</option>
             </select>
             <select id="msgDirection" class="bg-panel2 border border-edge rounded px-3 py-1.5 text-sm" data-i18n-title="tpl.dirTitle" title="Направление правил">
               <option value="request" data-i18n="dir.wsRequest">от клиента</option>
@@ -482,6 +450,6 @@
   </div>
 
   <!-- i18n now loaded via ES module (modules/i18n.js) -->
-  <script type="module" src="/static/app.js?v=13"></script>
+  <script type="module" src="/static/app.js?v=14"></script>
 </body>
 </html>

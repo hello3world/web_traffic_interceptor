@@ -4,8 +4,9 @@
 CRUD-слой (арх. §4, §8.3, ARCH-002): атомарность создания, order_index
 по позиции, whole-document PUT без смены status, каскад правил,
 уникальность имени (409), проверка цели (422) и FK-гонки.
-Защита целей (ADR-004, ARCH-001): DELETE /api/settings/{socket} → 409
-при наличии любого сценария; без сценариев поведение прежнее (404/200).
+Удаление цели (миграция 003, R-Q3; отмена ADR-004): DELETE
+/api/settings/{socket} каскадно удаляет сценарии цели и их правила;
+без сценариев поведение прежнее (404/200).
 
 REST API (арх. §8): GET списка с rules_count; POST/PUT whole-document
 (200 + ScenarioDetail; 404/409/422); DELETE {"ok": true}; идемпотентные
@@ -59,19 +60,6 @@ async def _create_target_api(client, socket: str = "WS1", url: str = "/ws/test")
             "enabled": True,
             "kind": "ws",
             "method": None,
-        },
-    )
-    assert resp.status_code == 200, resp.text
-
-
-async def _create_standalone_rule_api(client, socket: str = "WS1") -> None:
-    resp = await client.post(
-        "/api/rules",
-        json={
-            "socket": socket,
-            "rule_type": "set_key",
-            "match_key": "a",
-            "new_value": "b",
         },
     )
     assert resp.status_code == 200, resp.text
@@ -491,57 +479,47 @@ class TestListActiveScenariosWithRules:
 
 
 # --------------------------------------------------------------------------
-# Защита целей (ADR-004, ARCH-001): CRUD-слой
+# Удаление цели: каскад сценариев (миграция 003, R-Q3): CRUD-слой
 # --------------------------------------------------------------------------
-class TestDeleteSettingProtection:
-    async def test_blocked_by_scenario(self):
+class TestDeleteSettingCascade:
+    async def test_cascades_scenarios_and_rules(self):
         await _create_target("WS1")
         pool = await _pool()
-        await crud.create_scenario(pool, ScenarioIn(name="Guard", socket="WS1", rules=[]))
-        with pytest.raises(crud.TargetHasScenariosError):
-            await crud.delete_setting(pool, "WS1")
+        await crud.create_scenario(pool, ScenarioIn(name="Guard", socket="WS1", rules=[_rule()]))
+        assert await crud.delete_setting(pool, "WS1") is True
         conn = await database.get_db()
-        assert await conn.fetchval("SELECT COUNT(*) FROM settings") == 1
-        assert await conn.fetchval("SELECT COUNT(*) FROM scenarios") == 1
+        assert await conn.fetchval("SELECT COUNT(*) FROM settings") == 0
+        assert await conn.fetchval("SELECT COUNT(*) FROM scenarios") == 0
+        assert await conn.fetchval("SELECT COUNT(*) FROM scenario_rules") == 0
 
-    async def test_fk_restrict_second_barrier(self, monkeypatch):
-        """Второй барьер ADR-004: FK RESTRICT при гонке → тот же признак 409."""
-        await _create_target("WS1")
-        pool = await _pool()
-        await crud.create_scenario(pool, ScenarioIn(name="Guard", socket="WS1", rules=[]))
-
-        async def _fake_has_scenarios(pool_, socket):
-            return False  # гонка: проверка не увидела сценарий
-
-        monkeypatch.setattr(crud, "_has_scenarios", _fake_has_scenarios)
-        with pytest.raises(crud.TargetHasScenariosError):
-            await crud.delete_setting(pool, "WS1")
+    async def test_fk_is_cascade(self):
+        """Схема: scenarios.socket → settings.socket ON DELETE CASCADE ('c')."""
         conn = await database.get_db()
-        assert await conn.fetchval("SELECT COUNT(*) FROM settings WHERE socket = $1", "WS1") == 1
+        fk = await conn.fetchrow(
+            "SELECT confdeltype::text AS confdeltype FROM pg_constraint "
+            "WHERE conrelid = 'scenarios'::regclass AND contype = 'f' AND conname = $1",
+            "scenarios_socket_fkey",
+        )
+        assert fk is not None, "FK scenarios_socket_fkey не создан"
+        assert fk["confdeltype"] == "c", "ожидался ON DELETE CASCADE ('c')"
 
     async def test_without_scenarios_unchanged(self):
-        """Регрессия: без сценариев цель удаляется вместе с правилами."""
+        """Регрессия: цель без сценариев удаляется как раньше."""
         await _create_target("WS1")
-        conn = await database.get_db()
-        await conn.execute(
-            "INSERT INTO rules (socket, rule_type, new_value) VALUES ($1, 'set_key', '1')",
-            "WS1",
-        )
         pool = await _pool()
         assert await crud.delete_setting(pool, "WS1") is True
-        assert await conn.fetchval("SELECT COUNT(*) FROM rules") == 0
+        conn = await database.get_db()
         assert await conn.fetchval("SELECT COUNT(*) FROM settings") == 0
 
 
 # --------------------------------------------------------------------------
-# AC7/AC8: защита целей через API
+# R-Q3: удаление цели через API — каскад вместо 409
 # --------------------------------------------------------------------------
-class TestTargetProtectionAPI:
+class TestTargetDeleteCascadeAPI:
     @pytest.mark.parametrize("status", ["inactive", "active"])
-    async def test_delete_target_with_scenario_409(self, client, status):
-        """AC7: DELETE цели при сценарии любого статуса → 409; данные целы."""
+    async def test_delete_target_with_scenario_cascades(self, client, status):
+        """DELETE цели при сценарии любого статуса → 200; сценарий удалён."""
         await _create_target_api(client)
-        await _create_standalone_rule_api(client)
         pool = await _pool()
         created = await crud.create_scenario(
             pool, ScenarioIn(name="Guard", socket="WS1", rules=[_rule()])
@@ -550,25 +528,22 @@ class TestTargetProtectionAPI:
             await crud.set_scenario_status(pool, created["id"], "active")
 
         resp = await client.delete("/api/settings/WS1")
-        assert resp.status_code == 409
-        assert resp.json() == {"detail": "target has scenarios"}
-        # Цель, standalone-правила и сценарий остались на месте.
-        settings = (await client.get("/api/settings")).json()
-        assert [s["socket"] for s in settings] == ["WS1"]
-        rules = (await client.get("/api/rules")).json()
-        assert len(rules) == 1
-        detail = await crud.get_scenario(pool, created["id"])
-        assert detail is not None
-        assert detail["status"] == status
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True}
+        # Цель, сценарий и его правила удалены каскадно.
+        assert (await client.get("/api/settings")).json() == []
+        assert (await client.get("/api/scenarios")).json() == []
+        assert await crud.get_scenario(pool, created["id"]) is None
+        conn = await database.get_db()
+        assert await conn.fetchval("SELECT COUNT(*) FROM scenario_rules") == 0
 
     async def test_delete_target_without_scenarios_regression(self, client):
-        """AC8: без сценариев поведение прежнее — 200, правила удалены."""
+        """Без сценариев поведение прежнее — 200; повторное удаление — 404."""
         await _create_target_api(client)
-        await _create_standalone_rule_api(client)
         resp = await client.delete("/api/settings/WS1")
         assert resp.status_code == 200
         assert resp.json() == {"ok": True}
-        assert (await client.get("/api/rules")).json() == []
+        assert (await client.get("/api/scenarios")).json() == []
         assert (await client.get("/api/settings")).json() == []
         # Повторное удаление — 404, как раньше.
         assert (await client.delete("/api/settings/WS1")).status_code == 404
@@ -599,6 +574,7 @@ class TestScenariosListAPI:
                 "description",
                 "socket",
                 "status",
+                "is_base",
                 "rules_count",
                 "created_at",
                 "updated_at",
@@ -939,39 +915,40 @@ def _ws_settings(*sockets: str) -> list[dict]:
     ]
 
 
-def _standalone(socket: str = "WS1", **overrides) -> dict:
-    """Строка standalone-правила (таблица rules) для unit-тестов."""
-    payload = {
-        "socket": socket,
-        "rule_type": "set_key",
-        "match_key": "status",
-        "match_value": None,
-        "new_value": "base",
-        "value_type": "string",
-        "direction": "response",
-        "enabled": True,
-    }
-    payload.update(overrides)
-    return payload
+def _base_scenario(scenario_id: int = 1, socket: str = "WS1") -> dict:
+    """Строка базового сценария для unit-тестов (миграция 003: is_base)."""
+    return {"id": scenario_id, "socket": socket, "is_base": True}
 
 
 class TestApplyScenarioOverrides:
     """Unit: чистая функция apply_scenario_overrides (арх. §6.2, без БД)."""
 
-    def test_scenario_overwrites_standalone_slot(self):
-        """AC1: правило активного сценария перезаписывает standalone в слоте (§6.4)."""
-        grouped = build_internal_rules([_standalone()], _ws_settings("WS1"))
-        assert grouped["WS1"]["response"]["set_keys"]["status"] == "base"
-        result = apply_scenario_overrides(
-            grouped,
-            [{"id": 1, "socket": "WS1"}],
-            [_sr(direction="response", new_value="scenario")],
-        )
+    def test_user_scenario_overwrites_base_slot(self):
+        """AC1: правило пользовательского сценария перезаписывает базовый слот."""
+        grouped = build_internal_rules(_ws_settings("WS1"))
+        scenarios = [_base_scenario(1), {"id": 2, "socket": "WS1"}]
+        rules = [
+            _sr(scenario_id=1, new_value="base", direction="response"),
+            _sr(scenario_id=2, new_value="scenario", direction="response"),
+        ]
+        result = apply_scenario_overrides(grouped, scenarios, rules)
         assert result["WS1"]["response"]["set_keys"]["status"] == "scenario"
+
+    def test_base_applied_before_user_even_with_larger_id(self):
+        """Базовый сценарий применяется первым независимо от id (инвариант мёржа)."""
+        grouped = build_internal_rules(_ws_settings("WS1"))
+        # У базового id БОЛЬШЕ — без флага is_base он выиграл бы по id DESC.
+        scenarios = [{"id": 1, "socket": "WS1"}, _base_scenario(2)]
+        rules = [
+            _sr(scenario_id=1, new_value="user", direction="response"),
+            _sr(scenario_id=2, new_value="base", direction="response"),
+        ]
+        result = apply_scenario_overrides(grouped, scenarios, rules)
+        assert result["WS1"]["response"]["set_keys"]["status"] == "user"
 
     def test_smaller_scenario_id_wins(self):
         """AC2: конфликт двух активных сценариев в слоте — выигрывает меньший id."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         scenarios = [{"id": 1, "socket": "WS1"}, {"id": 2, "socket": "WS1"}]
         rules = [
             _sr(scenario_id=1, new_value="from_s1", direction="response"),
@@ -982,7 +959,7 @@ class TestApplyScenarioOverrides:
 
     def test_larger_order_index_wins_within_scenario(self):
         """AC3: внутри сценария выигрывает больший order_index (вход вразнобой)."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
             _sr(order_index=1, new_value="second", direction="response"),
             _sr(order_index=0, new_value="first", direction="response"),
@@ -992,7 +969,7 @@ class TestApplyScenarioOverrides:
 
     def test_disabled_rules_ignored(self):
         """AC4: правила с enabled=FALSE не учитываются."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
             _sr(new_value="on", direction="response"),
             # Выключенное правило с большим order_index не должно перезаписать.
@@ -1003,18 +980,18 @@ class TestApplyScenarioOverrides:
 
     def test_scenario_without_enabled_rules_does_not_affect_payload(self):
         """AC5: сценарий без включённых правил не влияет на payload."""
-        grouped = build_internal_rules([_standalone()], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         before = json.dumps(grouped, sort_keys=True)
         result = apply_scenario_overrides(
             grouped,
-            [{"id": 1, "socket": "WS1"}],
+            [_base_scenario()],
             [_sr(enabled=False), _sr(order_index=1, enabled=False)],
         )
         assert json.dumps(result, sort_keys=True) == before
 
     def test_value_casting_parity(self):
         """AC6: кастинг value_type выполняется при мёрже (паритет со standalone)."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
             _sr(match_key="count", new_value="42", value_type="number", direction="response"),
             _sr(match_key="flag", new_value="true", value_type="boolean", direction="response"),
@@ -1033,7 +1010,7 @@ class TestApplyScenarioOverrides:
 
     def test_direction_distribution(self):
         """AC7: direction раскладывается в request/response/both как в build_internal_rules."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
             _sr(match_key="req", direction="request"),
             _sr(match_key="resp", direction="response"),
@@ -1045,7 +1022,7 @@ class TestApplyScenarioOverrides:
 
     def test_missing_required_fields_skipped(self):
         """Пропуск правил с пустыми обязательными полями — как в build_internal_rules."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
             _sr(rule_type="set_key", match_key=None, direction="response"),
             _sr(rule_type="set_path", match_key="", direction="response"),
@@ -1061,7 +1038,7 @@ class TestApplyScenarioOverrides:
 
     def test_missing_bucket_is_keyerror(self):
         """ARCH-010: без защитного setdefault отсутствующий сокет — KeyError."""
-        grouped = build_internal_rules([], _ws_settings("WS1"))
+        grouped = build_internal_rules(_ws_settings("WS1"))
         with pytest.raises(KeyError):
             apply_scenario_overrides(grouped, [{"id": 1, "socket": "GHOST"}], [_sr()])
 
@@ -1072,13 +1049,12 @@ class TestInternalRulesScenarioDelivery:
     async def test_no_scenarios_payload_byte_identical(self, client):
         """AC8/R2: сценариев нет → payload побайтово идентичен build_internal_rules."""
         await _create_target_api(client, "WS1")
-        await _create_standalone_rule_api(client, "WS1")
 
         resp = await client.get("/api/internal/rules")
         assert resp.status_code == 200
 
         pool = await _pool()
-        expected = build_internal_rules(await crud.list_rules(pool), await crud.list_settings(pool))
+        expected = build_internal_rules(await crud.list_settings(pool))
         assert resp.json() == expected
         # Побайтовая идентичность: сериализация FastAPI (JSONResponse) совпадает.
         rendered = json.dumps(
@@ -1089,7 +1065,12 @@ class TestInternalRulesScenarioDelivery:
     async def test_active_scenario_rules_in_payload(self, client):
         """AC9: правила активного сценария в payload той же цели в той же структуре."""
         await _create_target_api(client, "WS1")
-        await _create_standalone_rule_api(client, "WS1")
+        # Базовая подмена живёт в активном сценарии (миграция 003).
+        base = await _create_scenario_api(
+            client, name="Base", rules=[_rule(match_key="a", new_value="b")]
+        )
+        activate_base = await client.post(f"/api/scenarios/{base['id']}/activate")
+        assert activate_base.status_code == 200
         created = await _create_scenario_api(
             client,
             name="Miner Offline",
@@ -1117,14 +1098,17 @@ class TestInternalRulesScenarioDelivery:
         assert bucket["response"]["set_paths"]["miners[0].status"] == "offline"
         # кастинг number
         assert bucket["response"]["set_keys"]["hashrate"] == 0
-        # standalone-правило осталось в том же бакете (direction=both).
+        # Правило базового сценария осталось в том же бакете (direction=both).
         assert bucket["request"]["set_keys"]["a"] == "b"
         assert bucket["response"]["set_keys"]["a"] == "b"
 
     async def test_deactivate_removes_scenario_rules(self, client):
         """AC10: после deactivate правила сценария исчезают из payload."""
         await _create_target_api(client, "WS1")
-        await _create_standalone_rule_api(client, "WS1")
+        base = await _create_scenario_api(
+            client, name="Base", rules=[_rule(match_key="a", new_value="b")]
+        )
+        await client.post(f"/api/scenarios/{base['id']}/activate")
         created = await _create_scenario_api(
             client,
             name="S",
@@ -1146,9 +1130,12 @@ class TestInternalRulesScenarioDelivery:
         assert deactivate.status_code == 200
         resp = await client.get("/api/internal/rules")
         assert resp.status_code == 200
-        # standalone-поведение вернулось целиком: payload как без сценария.
+        # Осталась только подмена базового сценария: payload как без «S».
         pool = await _pool()
-        expected = build_internal_rules(await crud.list_rules(pool), await crud.list_settings(pool))
+        scenarios, rules = await crud.list_active_scenarios_with_rules(pool)
+        expected = apply_scenario_overrides(
+            build_internal_rules(await crud.list_settings(pool)), scenarios, rules
+        )
         assert resp.json() == expected
         assert resp.json()["WS1"]["response"]["set_paths"] == {}
 

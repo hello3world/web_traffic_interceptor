@@ -6,6 +6,10 @@
 Баг #6: правило set_body создаётся корректно (match_key/match_value = null,
          value_type = json, new_value — валидный JSON), а внутренний API
          отдаёт его как body для соответствующих направлений.
+
+Консолидация подмены (миграция 003): правила живут только в сценариях;
+/api/rules удалён, генерация из шаблонов пишет в сценарий (базовый или
+выбранный), удаление цели каскадно удаляет её сценарии.
 """
 
 import json
@@ -51,6 +55,21 @@ async def create_template(
     return resp.json()
 
 
+async def create_scenario(client, socket, name, rules, activate=False):
+    """Создать сценарий с правилами; при activate — сразу активировать."""
+    resp = await client.post(
+        "/api/scenarios",
+        json={"name": name, "socket": socket, "rules": rules},
+    )
+    assert resp.status_code == 200, resp.text
+    scenario = resp.json()
+    if activate:
+        resp = await client.post(f"/api/scenarios/{scenario['id']}/activate")
+        assert resp.status_code == 200, resp.text
+        scenario = resp.json()
+    return scenario
+
+
 # --------------------------------------------------------------------------
 # Баг #3: шаблоны без цели видны в списке сообщений
 # --------------------------------------------------------------------------
@@ -84,28 +103,30 @@ class TestTemplatesWithoutTarget:
 
 
 # --------------------------------------------------------------------------
-# Баг #6: корректное создание правила set_body
+# Баг #6: корректное создание правила set_body (в сценарии)
 # --------------------------------------------------------------------------
 class TestSetBodyRule:
     async def test_create_set_body_rule(self, client):
         """Правило set_body: match_key/match_value null, value_type json."""
         await create_target(client, "WS1", "/ws1")
         body = {"status": "online", "items": [1, 2, 3]}
-        resp = await client.post(
-            "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_body",
-                "match_key": None,
-                "match_value": None,
-                "new_value": json.dumps(body),
-                "value_type": "json",
-                "direction": "both",
-                "enabled": True,
-            },
+        scenario = await create_scenario(
+            client,
+            "WS1",
+            "Body",
+            [
+                {
+                    "rule_type": "set_body",
+                    "match_key": None,
+                    "match_value": None,
+                    "new_value": json.dumps(body),
+                    "value_type": "json",
+                    "direction": "both",
+                    "enabled": True,
+                }
+            ],
         )
-        assert resp.status_code == 200, resp.text
-        rule = resp.json()
+        rule = scenario["rules"][0]
         assert rule["rule_type"] == "set_body"
         assert rule["match_key"] is None
         assert rule["match_value"] is None
@@ -117,49 +138,50 @@ class TestSetBodyRule:
         await create_target(client, "WS1", "/ws1")
         # Некорректный JSON в new_value — бэкенд принимает как строку,
         # но _cast_value вернёт сырую строку (не сломает аддон).
-        resp = await client.post(
-            "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_body",
-                "new_value": "{invalid",
-                "value_type": "json",
-            },
+        scenario = await create_scenario(
+            client,
+            "WS1",
+            "Body",
+            [{"rule_type": "set_body", "new_value": "{invalid", "value_type": "json"}],
         )
-        assert resp.status_code == 200
-        rule = resp.json()
-        assert rule["new_value"] == "{invalid"
+        assert scenario["rules"][0]["new_value"] == "{invalid"
 
     async def test_set_body_direction_stored(self, client):
         """Направление set_body сохраняется (request/response/both)."""
         await create_target(client, "HTTP1", "/api", kind="http", method="GET")
         for direction in ("request", "response", "both"):
-            resp = await client.post(
-                "/api/rules",
-                json={
-                    "socket": "HTTP1",
-                    "rule_type": "set_body",
-                    "new_value": '{"ok":true}',
-                    "value_type": "json",
-                    "direction": direction,
-                },
+            scenario = await create_scenario(
+                client,
+                "HTTP1",
+                f"Body {direction}",
+                [
+                    {
+                        "rule_type": "set_body",
+                        "new_value": '{"ok":true}',
+                        "value_type": "json",
+                        "direction": direction,
+                    }
+                ],
             )
-            assert resp.status_code == 200
-            assert resp.json()["direction"] == direction
+            assert scenario["rules"][0]["direction"] == direction
 
     async def test_internal_rules_contains_body(self, client):
         """Внутренний API отдаёт set_body как body для обоих направлений."""
         await create_target(client, "WS1", "/ws1")
         body = {"level": 99}
-        await client.post(
-            "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_body",
-                "new_value": json.dumps(body),
-                "value_type": "json",
-                "direction": "both",
-            },
+        await create_scenario(
+            client,
+            "WS1",
+            "Body",
+            [
+                {
+                    "rule_type": "set_body",
+                    "new_value": json.dumps(body),
+                    "value_type": "json",
+                    "direction": "both",
+                }
+            ],
+            activate=True,
         )
         resp = await client.get("/api/internal/rules")
         grouped = resp.json()
@@ -171,15 +193,19 @@ class TestSetBodyRule:
         """set_body с direction=response попадает только в response."""
         await create_target(client, "H1", "/api", kind="http")
         body = {"patched": True}
-        await client.post(
-            "/api/rules",
-            json={
-                "socket": "H1",
-                "rule_type": "set_body",
-                "new_value": json.dumps(body),
-                "value_type": "json",
-                "direction": "response",
-            },
+        await create_scenario(
+            client,
+            "H1",
+            "Body",
+            [
+                {
+                    "rule_type": "set_body",
+                    "new_value": json.dumps(body),
+                    "value_type": "json",
+                    "direction": "response",
+                }
+            ],
+            activate=True,
         )
         grouped = (await client.get("/api/internal/rules")).json()
         assert grouped["H1"]["response"]["body"] == body
@@ -188,76 +214,43 @@ class TestSetBodyRule:
     async def test_disabled_set_body_not_in_internal(self, client):
         """Отключённое set_body-правило не попадает во внутренний API."""
         await create_target(client, "WS1", "/ws1")
-        await client.post(
-            "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_body",
-                "new_value": '{"x":1}',
-                "value_type": "json",
-                "enabled": False,
-            },
+        await create_scenario(
+            client,
+            "WS1",
+            "Body",
+            [
+                {
+                    "rule_type": "set_body",
+                    "new_value": '{"x":1}',
+                    "value_type": "json",
+                    "enabled": False,
+                }
+            ],
+            activate=True,
         )
         grouped = (await client.get("/api/internal/rules")).json()
         assert grouped["WS1"]["response"]["body"] is None
 
 
 # --------------------------------------------------------------------------
-# Регрессии: CRUD правил
+# Консолидация: standalone /api/rules удалён (R-Q7)
 # --------------------------------------------------------------------------
-class TestRulesCRUD:
-    async def test_create_and_list(self, client):
-        await create_target(client, "WS1", "/ws1")
-        await client.post(
+class TestRulesApiRemoved:
+    async def test_get_rules_404(self, client):
+        assert (await client.get("/api/rules")).status_code == 404
+
+    async def test_post_rules_404(self, client):
+        resp = await client.post(
             "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_path",
-                "match_key": "device.status",
-                "new_value": "online",
-                "value_type": "string",
-            },
+            json={"socket": "WS1", "rule_type": "set_key", "new_value": "x"},
         )
-        rules = (await client.get("/api/rules")).json()
-        assert len(rules) == 1
-        assert rules[0]["match_key"] == "device.status"
-
-    async def test_update_toggle(self, client):
-        await create_target(client, "WS1", "/ws1")
-        r = (
-            await client.post(
-                "/api/rules",
-                json={
-                    "socket": "WS1",
-                    "rule_type": "set_key",
-                    "match_key": "status",
-                    "new_value": "vip",
-                },
-            )
-        ).json()
-        upd = (await client.put(f"/api/rules/{r['id']}", json={"enabled": False})).json()
-        assert not upd["enabled"]  # SQLite хранит как 0/1
-
-    async def test_delete(self, client):
-        await create_target(client, "WS1", "/ws1")
-        r = (
-            await client.post(
-                "/api/rules",
-                json={
-                    "socket": "WS1",
-                    "rule_type": "replace_value",
-                    "match_value": "offline",
-                    "new_value": "online",
-                },
-            )
-        ).json()
-        resp = await client.delete(f"/api/rules/{r['id']}")
-        assert resp.status_code == 200
-        assert (await client.get("/api/rules")).json() == []
-
-    async def test_delete_nonexistent_404(self, client):
-        resp = await client.delete("/api/rules/99999")
         assert resp.status_code == 404
+
+    async def test_put_rules_404(self, client):
+        assert (await client.put("/api/rules/1", json={"enabled": False})).status_code == 404
+
+    async def test_delete_rules_404(self, client):
+        assert (await client.delete("/api/rules/1")).status_code == 404
 
 
 # --------------------------------------------------------------------------
@@ -289,19 +282,18 @@ class TestSettingsCRUD:
         assert data["url_match"] == "/new"
         assert data["method"] == "POST"
 
-    async def test_delete_cascades_rules(self, client):
+    async def test_delete_cascades_scenarios(self, client):
+        """Удаление цели каскадно удаляет её сценарии и правила (миграция 003)."""
         await create_target(client, "WS1", "/ws1")
-        await client.post(
-            "/api/rules",
-            json={
-                "socket": "WS1",
-                "rule_type": "set_key",
-                "match_key": "a",
-                "new_value": "b",
-            },
+        await create_scenario(
+            client,
+            "WS1",
+            "S1",
+            [{"rule_type": "set_key", "match_key": "a", "new_value": "b"}],
         )
-        await client.delete("/api/settings/WS1")
-        assert (await client.get("/api/rules")).json() == []
+        resp = await client.delete("/api/settings/WS1")
+        assert resp.status_code == 200
+        assert (await client.get("/api/scenarios")).json() == []
 
     async def test_update_socket_with_slashes(self, client):
         """Регрессия: toggle цели со слэшами в имени (/api/v1/miners/dashboard_ws).
@@ -340,7 +332,7 @@ class TestSettingsCRUD:
 # --------------------------------------------------------------------------
 class TestGenerateRules:
     async def test_generate_only_changed(self, client):
-        """По умолчанию — правила только для изменённых полей."""
+        """По умолчанию — правила только для изменённых полей (в базовый сценарий)."""
         await create_target(client, "WS1", "/ws1")
         msg = await create_template(
             client,
@@ -354,6 +346,13 @@ class TestGenerateRules:
         assert data["created"] == 1
         assert data["rules"][0]["match_key"] == "b"
         assert data["rules"][0]["new_value"] == "99"
+        # Правила создаются в базовом сценарии цели (is_base, active).
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert len(scenarios) == 1
+        assert scenarios[0]["is_base"] is True
+        assert scenarios[0]["status"] == "active"
+        assert scenarios[0]["name"] == "Базовые правила · WS1"
+        assert scenarios[0]["rules_count"] == 1
 
     async def test_generate_all_fields(self, client):
         """all=true — правила для всех листьев шаблона."""
@@ -363,7 +362,7 @@ class TestGenerateRules:
         assert resp.json()["created"] == 2
 
     async def test_generate_upsert_no_duplicates(self, client):
-        """Повторная генерация не дублирует правила (upsert по пути)."""
+        """Повторная генерация не дублирует правила (upsert по пути в сценарии)."""
         await create_target(client, "WS1", "/ws1")
         msg = await create_template(
             client,
@@ -374,13 +373,85 @@ class TestGenerateRules:
         )
         await client.post(f"/api/messages/{msg['id']}/generate-rules")
         await client.post(f"/api/messages/{msg['id']}/generate-rules")
-        rules = (await client.get("/api/rules")).json()
-        assert len(rules) == 1
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert len(scenarios) == 1
+        assert scenarios[0]["rules_count"] == 1
 
     async def test_generate_no_socket_400(self, client):
-        """Шаблон без цели — генерация правил невозможна."""
+        """Шаблон без цели и без сценария — генерация невозможна."""
         msg = await create_template(client, "T", None, {"a": 1}, {"a": 2})
         resp = await client.post(f"/api/messages/{msg['id']}/generate-rules")
+        assert resp.status_code == 400
+
+    async def test_generate_into_selected_scenario(self, client):
+        """scenario_id — генерация в выбранный сценарий, не в базовый."""
+        await create_target(client, "WS1", "/ws1")
+        scenario = await create_scenario(client, "WS1", "Selected", [])
+        msg = await create_template(client, "T", "WS1", raw={"a": 1}, edited={"a": 5})
+        resp = await client.post(
+            f"/api/messages/{msg['id']}/generate-rules?scenario_id={scenario['id']}"
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["created"] == 1
+        detail = (await client.get(f"/api/scenarios/{scenario['id']}")).json()
+        assert len(detail["rules"]) == 1
+        assert detail["rules"][0]["match_key"] == "a"
+        # Базовый сценарий не создаётся, когда задан явный приёмник.
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert all(not s["is_base"] for s in scenarios)
+
+    async def test_generate_unassigned_message_into_scenario(self, client):
+        """Шаблон без цели + выбранный сценарий — генерация работает."""
+        await create_target(client, "WS1", "/ws1")
+        scenario = await create_scenario(client, "WS1", "Selected", [])
+        msg = await create_template(client, "T", None, raw={"a": 1}, edited={"a": 5})
+        resp = await client.post(
+            f"/api/messages/{msg['id']}/generate-rules?scenario_id={scenario['id']}"
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["created"] == 1
+
+    async def test_generate_scenario_not_found_404(self, client):
+        await create_target(client, "WS1", "/ws1")
+        msg = await create_template(client, "T", "WS1", raw={"a": 1}, edited={"a": 5})
+        resp = await client.post(f"/api/messages/{msg['id']}/generate-rules?scenario_id=99999")
+        assert resp.status_code == 404
+
+    async def test_generate_scenario_socket_mismatch_400(self, client):
+        await create_target(client, "WS1", "/ws1")
+        await create_target(client, "WS2", "/ws2")
+        scenario = await create_scenario(client, "WS2", "Other", [])
+        msg = await create_template(client, "T", "WS1", raw={"a": 1}, edited={"a": 5})
+        resp = await client.post(
+            f"/api/messages/{msg['id']}/generate-rules?scenario_id={scenario['id']}"
+        )
+        assert resp.status_code == 400
+
+    async def test_generate_mode_body(self, client):
+        """mode=body — одно правило set_body с полным edited_json."""
+        await create_target(client, "WS1", "/ws1")
+        body = {"a": 5, "nested": {"x": True}}
+        msg = await create_template(
+            client, "T", "WS1", raw={"a": 1}, edited=body, direction="response"
+        )
+        resp = await client.post(f"/api/messages/{msg['id']}/generate-rules?mode=body")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["created"] == 1
+        rule = data["rules"][0]
+        assert rule["rule_type"] == "set_body"
+        assert rule["value_type"] == "json"
+        assert rule["direction"] == "response"
+        assert json.loads(rule["new_value"]) == body
+        # Повторная генерация body заменяет прежнее правило того же направления.
+        await client.post(f"/api/messages/{msg['id']}/generate-rules?mode=body")
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert scenarios[0]["rules_count"] == 1
+
+    async def test_generate_invalid_mode_400(self, client):
+        await create_target(client, "WS1", "/ws1")
+        msg = await create_template(client, "T", "WS1", raw={"a": 1}, edited={"a": 5})
+        resp = await client.post(f"/api/messages/{msg['id']}/generate-rules?mode=bogus")
         assert resp.status_code == 400
 
 
@@ -418,19 +489,15 @@ class TestLogs:
         assert len(changed) == 1
 
     async def test_match_count_increment(self, client):
-        """Диагностика: match_count растёт при changed_paths."""
+        """Диагностика: match_count растёт при changed_paths (правило сценария)."""
         await create_target(client, "WS1", "/ws1")
-        r = (
-            await client.post(
-                "/api/rules",
-                json={
-                    "socket": "WS1",
-                    "rule_type": "set_path",
-                    "match_key": "status",
-                    "new_value": "on",
-                },
-            )
-        ).json()
+        scenario = await create_scenario(
+            client,
+            "WS1",
+            "Diag",
+            [{"rule_type": "set_path", "match_key": "status", "new_value": "on"}],
+            activate=True,
+        )
         await client.post(
             "/api/internal/logs",
             json={
@@ -439,8 +506,8 @@ class TestLogs:
                 "changed_paths": ["status"],
             },
         )
-        rules = (await client.get("/api/rules")).json()
-        target = [x for x in rules if x["id"] == r["id"]][0]
+        detail = (await client.get(f"/api/scenarios/{scenario['id']}")).json()
+        target = detail["rules"][0]
         assert target["match_count"] == 1
         assert target["last_match_at"] is not None
 

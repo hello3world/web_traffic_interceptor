@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import database, demo
 from .routers import demo as demo_router
-from .routers import internal, logs, messages, rules, scenarios, sections, settings
+from .routers import internal, logs, messages, scenarios, sections, settings
 from .ws import ConnectionManager, manager  # noqa: F401 — backward-compat re-export
 
 logger = logging.getLogger(__name__)
@@ -39,8 +39,7 @@ CORS_ORIGINS = [
     if o.strip()
 ]
 # Демо-режим первого запуска (TASK-009): DEMO=1 сидит демо-цель + правило.
-DEMO_MODE = os.environ.get("DEMO", "").strip().lower() in {
-    "1", "true", "yes", "on"}
+DEMO_MODE = os.environ.get("DEMO", "").strip().lower() in {"1", "true", "yes", "on"}
 
 # Пути, не требующие аутентификации: healthcheck, справка, статика, WS,
 # а также публичные метаданные приложения (/api/version, /api/changelog) —
@@ -76,8 +75,7 @@ async def lifespan(app: FastAPI):
     if API_TOKEN:
         logger.info("API authentication enabled")
     else:
-        logger.warning(
-            "API_TOKEN is not set — API is open (no authentication)")
+        logger.warning("API_TOKEN is not set — API is open (no authentication)")
     yield
     await database.close_db()
 
@@ -127,8 +125,7 @@ async def auth_middleware(request, call_next):
 
     # Проверяем Authorization header.
     auth_header = request.headers.get("Authorization", "")
-    token = auth_header.removeprefix(
-        "Bearer ") if auth_header.startswith("Bearer ") else ""
+    token = auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else ""
     if token != required_token:
         return JSONResponse(
             {"detail": "unauthorized"},
@@ -171,8 +168,7 @@ async def error_handling_middleware(request: Request, call_next):
     try:
         return await call_next(request)
     except Exception:
-        logger.exception("Unhandled exception on %s %s",
-                         request.method, request.url.path)
+        logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
         return JSONResponse(
             {"detail": "internal server error"},
             status_code=500,
@@ -182,7 +178,6 @@ async def error_handling_middleware(request: Request, call_next):
 # --------------------------------------------------------------------------
 # Routers (Phase 2 — TD-M2: бизнес-логика вынесена в routers/)
 # --------------------------------------------------------------------------
-app.include_router(rules.router)
 app.include_router(settings.router)
 app.include_router(logs.router)
 app.include_router(messages.router)

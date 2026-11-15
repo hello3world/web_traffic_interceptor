@@ -249,7 +249,7 @@ export function inferType(v) {
 }
 
 // ---------------------------------------------------------------------------
-// Field editor (shared between templates & rules)
+// Field editor (shared between templates & scenario rules)
 // ---------------------------------------------------------------------------
 export const editor = {
   raw: null,        // исходный распарсенный объект
@@ -261,7 +261,7 @@ export const editor = {
 export const ruleEditor = { msg: null, raw: null, current: null, rawFlat: null };
 
 // Общий редактор полей: работает над любым объектом-редактором
-// { current, rawFlat } — используется во вкладках «Сообщения» и «Правила».
+// { current, rawFlat } — используется во вкладке «Шаблоны» и в редакторе сценария.
 export function countChanged(ed) {
   const rawFlat = ed.rawFlat || {};
   const curFlat = flatten(ed.current);

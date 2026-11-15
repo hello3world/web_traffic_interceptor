@@ -162,12 +162,11 @@ class TestCleanupGuard:
     async def test_cleanup_order_children_before_parents(self):
         """Порядок очистки учитывает FK: дети раньше родителей.
 
-        ОБНОВЛЕНО в TASK-002 (К-3, PY-п.30): добавлена таблица ``sections``
-        (миграция 002). Нормативный состав — 7 таблиц, и ``sections`` стоит
-        ПОСЛЕ ``settings``: settings.section_id — FK на sections.id, значит
-        settings дочь, а sections родитель. Тест не удалён и не ослаблен:
-        прежняя проверка состава через ``set`` усилена до точного кортежа
-        (порядок теперь тоже нормативен).
+        ОБНОВЛЕНО при консолидации подмены (миграция 003): таблица ``rules``
+        удалена из БД и из списка очистки. Нормативный состав — 6 таблиц,
+        ``sections`` стоит ПОСЛЕ ``settings``: settings.section_id — FK на
+        sections.id, значит settings дочь, а sections родитель. Проверка
+        состава через точный кортеж сохранена (порядок нормативен).
         """
         order = {t: i for i, t in enumerate(guard.CLEANUP_TABLES)}
         assert order["scenario_rules"] < order["scenarios"]
@@ -176,7 +175,6 @@ class TestCleanupGuard:
         assert guard.CLEANUP_TABLES == (
             "scenario_rules",
             "scenarios",
-            "rules",
             "logs",
             "settings",
             "sections",

@@ -71,12 +71,22 @@ async def _create_target(socket: str, url_match: str = "/ws/test") -> None:
 
 
 async def _create_rule(socket: str, new_value: str = "offline") -> int:
-    """Правило цели — нужно, чтобы проверить сохранность ``rules``."""
+    """Правило цели в активном сценарии — сохранность ``scenario_rules``.
+
+    Миграция 003 удалила таблицу rules: подмена живёт только в сценариях.
+    Сценарий создаётся напрямую в БД и сразу активен, чтобы правило
+    доезжало до payload ``/api/internal/rules`` (direction по умолчанию both).
+    """
     conn = await database.get_db()
-    return await conn.fetchval(
-        "INSERT INTO rules (socket, rule_type, match_key, new_value) "
-        "VALUES ($1, 'set_key', 'status', $2) RETURNING id",
+    scenario_id = await conn.fetchval(
+        "INSERT INTO scenarios (name, socket, status) VALUES ($1, $2, 'active') RETURNING id",
+        f"Правила {socket}",
         socket,
+    )
+    return await conn.fetchval(
+        "INSERT INTO scenario_rules (scenario_id, order_index, rule_type, match_key, new_value) "
+        "VALUES ($1, 0, 'set_key', 'status', $2) RETURNING id",
+        scenario_id,
         new_value,
     )
 
@@ -137,9 +147,8 @@ async def _sections_in_order() -> list[dict]:
 async def _create_scenario(client, socket: str, name: str = "Scenario") -> dict:
     """Сценарий через ``POST /api/scenarios`` (образец — ``test_scenarios.py``).
 
-    Нужен для защиты цели от удаления (ADR-004 из
-    ``QA_SIMULATOR_ARCHITECTURE.md``, И-2): наличие ЛЮБОГО сценария, активного
-    или нет, блокирует ``DELETE /api/settings/{socket}`` → 409.
+    После миграции 003 (R-Q3) наличие сценария больше не блокирует удаление
+    цели: ``DELETE /api/settings/{socket}`` каскадно удаляет её сценарии.
     """
     resp = await client.post(
         "/api/scenarios",
@@ -215,8 +224,7 @@ class TestMigration002Objects:
                 index,
             )
             assert indexdef is not None, f"индекс {index} не создан"
-            assert "UNIQUE" in indexdef.upper(
-            ), f"индекс {index} не уникальный"
+            assert "UNIQUE" in indexdef.upper(), f"индекс {index} не уникальный"
 
         # Колонка settings.section_id: существует, nullable, тип integer.
         column = await conn.fetchrow(
@@ -261,13 +269,12 @@ class TestMigration002Registry:
 
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations WHERE version = 2")
-        assert len(
-            rows) == 1, "повторный init_db() продублировал запись о миграции 002"
+        assert len(rows) == 1, "повторный init_db() продублировал запись о миграции 002"
         assert rows[0]["name"] == "sections"
 
-        # MIGRATIONS append-only: версия 1 при этом не пострадала (И-14).
+        # MIGRATIONS append-only: прежние версии при этом не пострадали (И-14).
         all_rows = await conn.fetch("SELECT version FROM schema_migrations")
-        assert sorted(row["version"] for row in all_rows) == [1, 2]
+        assert sorted(row["version"] for row in all_rows) == [1, 2, 3]
 
 
 # --------------------------------------------------------------------------
@@ -313,7 +320,7 @@ class TestNoBackfill:
     async def test_no_backfill_existing_targets_null(self):
         """PY-п.7: цель, вставленная напрямую в ``settings`` без
         ``section_id``, после миграции имеет ``section_id IS NULL`` (попадает
-        в виртуальную группу «Без секции»), а её ``rules`` не тронуты."""
+        в виртуальную группу «Без секции»), а её правила не тронуты."""
         conn = await database.get_db()
         await _create_target("Legacy WS")
         rule_id = await _create_rule("Legacy WS")
@@ -321,7 +328,8 @@ class TestNoBackfill:
         await _create_section("Auth", order_index=0)
 
         before = await conn.fetchrow(
-            "SELECT socket, rule_type, match_key, new_value, enabled FROM rules WHERE id = $1",
+            "SELECT rule_type, match_key, new_value, enabled, direction "
+            "FROM scenario_rules WHERE id = $1",
             rule_id,
         )
         assert before is not None
@@ -333,12 +341,13 @@ class TestNoBackfill:
 
         # Правило цели не изменено и не удалено.
         after = await conn.fetchrow(
-            "SELECT socket, rule_type, match_key, new_value, enabled FROM rules WHERE id = $1",
+            "SELECT rule_type, match_key, new_value, enabled, direction "
+            "FROM scenario_rules WHERE id = $1",
             rule_id,
         )
         assert after is not None
         assert dict(after) == dict(before)
-        assert await conn.fetchval("SELECT COUNT(*) FROM rules") == 1
+        assert await conn.fetchval("SELECT COUNT(*) FROM scenario_rules") == 1
 
 
 # --------------------------------------------------------------------------
@@ -373,8 +382,7 @@ class TestSettingsContractWithSectionId:
         by_socket = {row["socket"]: row for row in rows}
         for row in rows:
             assert "section_id" in row, f"у цели {row['socket']!r} нет ключа section_id"
-            assert row["section_id"] is None or isinstance(
-                row["section_id"], int)
+            assert row["section_id"] is None or isinstance(row["section_id"], int)
         assert by_socket["WS1"]["section_id"] is None, "непривязанная цель отдаёт null"
         assert by_socket["WS2"]["section_id"] == section_a, "привязанная цель отдаёт id секции"
 
@@ -450,8 +458,7 @@ class TestSettingsContractWithSectionId:
         body = await _put_setting(client, "WS1", {"unknown_field": 1, "enabled": True})
         assert body["enabled"] is True
 
-        updates = [q for q in recorded if q.lstrip(
-        ).upper().startswith("UPDATE SETTINGS")]
+        updates = [q for q in recorded if q.lstrip().upper().startswith("UPDATE SETTINGS")]
         assert updates, "динамический UPDATE settings не выполнялся"
         for query in updates:
             assert "unknown_field" not in query, f"имя неизвестного поля попало в SQL: {query}"
@@ -481,18 +488,21 @@ class TestSettingsContractWithSectionId:
 # Единственный живой источник словаря — backend/static/modules/i18n.js.
 # Мёртвый дубль backend/static/i18n.js не проверяется и не правится (долг Д-3):
 # добавление ключей туда создало бы третий источник истины.
-I18N_JS = pathlib.Path(__file__).resolve().parent.parent / \
-    "static" / "modules" / "i18n.js"
+I18N_JS = pathlib.Path(__file__).resolve().parent.parent / "static" / "modules" / "i18n.js"
 
-# 77 нормативных ключей фичи: 68 из 01 §11 (33 section + 29 mass + 6 sort)
+# 74 нормативных ключа фичи: 65 из 01 §11 (33 section + 26 mass + 6 sort)
 # плюс K1…K9 из 02 §13.2. Список ниже — спецификация: тест падает и при
 # нехватке, и при появлении лишних ключей (AC-2 «не меньше, не больше»).
+#
+# Консолидация подмены (миграция 003, R-Q3): удаление цели каскадно, поэтому
+# три ключа блокировки 409 (deleteConfirmBlocked / deleteAllBlocked /
+# deletedBlocked) удалены из словаря и из этого списка — 29 mass → 26.
 #
 # Счётчик вынесен в константу: в прежней редакции число 75 было продублировано
 # литералом в шести местах, и при добавлении K8/K9 (Р-46) они разъехались бы
 # молча. Нормативным остаётся само число — оно сверяется и со списком ключей,
 # и с фактическим словарём i18n.js.
-FEATURE_I18N_KEY_COUNT = 77
+FEATURE_I18N_KEY_COUNT = 74
 
 FEATURE_SECTION_KEYS = (
     # 01 §11.1 — 33 ключа
@@ -542,7 +552,7 @@ FEATURE_SECTION_KEYS = (
 )
 
 FEATURE_MASS_KEYS = (
-    # 01 §11.2 — 29 ключей (включая 3 ключа составления {names}, PD-34)
+    # 01 §11.2 — 26 ключей (включая 3 ключа составления {names}, PD-34)
     "targets.mass.selectedCount",
     "targets.mass.inProgress",
     "targets.mass.enable",
@@ -557,15 +567,12 @@ FEATURE_MASS_KEYS = (
     "targets.mass.enableConfirm",
     "targets.mass.disableConfirm",
     "targets.mass.deleteConfirm",
-    "targets.mass.deleteConfirmBlocked",
-    "targets.mass.deleteAllBlocked",
     "targets.mass.enabled",
     "targets.mass.enabledWithConflicts",
     "targets.mass.disabled",
     "targets.mass.enableFailed",
     "targets.mass.disableFailed",
     "targets.mass.deletedAll",
-    "targets.mass.deletedBlocked",
     "targets.mass.deletedFailed",
     "targets.mass.moreNames",
     "targets.mass.nameQuoted",
@@ -655,9 +662,9 @@ def _malformed_placeholders(value: str) -> list[str]:
         if closed < 0:
             problems.append(rest[opened:])
             return problems
-        if not _PLACEHOLDER_NAME_RE.fullmatch(rest[opened + 1: closed]):
-            problems.append(rest[opened: closed + 1])
-        rest = rest[closed + 1:]
+        if not _PLACEHOLDER_NAME_RE.fullmatch(rest[opened + 1 : closed]):
+            problems.append(rest[opened : closed + 1])
+        rest = rest[closed + 1 :]
     if (stray := rest.find("}")) >= 0:
         problems.append(rest[stray:])
     return problems
@@ -690,22 +697,19 @@ class TestI18nKeyParity:
             "в нормативном списке ключей есть дубликаты"
         )
         for lang, dictionary in dicts:
-            missing = [
-                key for key in FEATURE_I18N_KEYS if key not in dictionary]
+            missing = [key for key in FEATURE_I18N_KEYS if key not in dictionary]
             assert not missing, f"в «{lang}» отсутствуют ключи фичи: {missing}"
 
         # (в) Значения всех нормативных ключей — непустые строки в обоих языках.
         for lang, dictionary in dicts:
-            empty = [
-                key for key in FEATURE_I18N_KEYS if not dictionary[key].strip()]
+            empty = [key for key in FEATURE_I18N_KEYS if not dictionary[key].strip()]
             assert not empty, f"в «{lang}» пустые значения у ключей: {empty}"
 
         # (г) Наборы плейсхолдеров идентичны в ru и en — для ВСЕХ ключей
         # словаря, а не только новых: t(key, params) подставляет один и тот же
         # набор параметров независимо от языка (PY-п.28, BR-21).
         mismatched = [
-            (key, sorted(_placeholders(ru[key])),
-             sorted(_placeholders(en[key])))
+            (key, sorted(_placeholders(ru[key])), sorted(_placeholders(en[key])))
             for key in sorted(set(ru) & set(en))
             if _placeholders(ru[key]) != _placeholders(en[key])
         ]
@@ -732,8 +736,7 @@ class TestI18nKeyParity:
             assert dictionary["targets.mass.moreNames"] == "+{k}", f"{lang}: moreNames"
             assert dictionary["targets.mass.namesMore"] == "{two} {more}", f"{lang}: namesMore"
             assert dictionary["targets.mass.namesTwo"] == "{a}, {b}", f"{lang}: namesTwo"
-            assert _placeholders(
-                dictionary["targets.mass.nameQuoted"]) == {"name"}
+            assert _placeholders(dictionary["targets.mass.nameQuoted"]) == {"name"}
         # Стиль речи (01 §11, 02 §13.4): «ёлочки» в RU, прямые кавычки в EN.
         assert ru["targets.mass.nameQuoted"] == "«{name}»"
         assert en["targets.mass.nameQuoted"] == '"{name}"'
@@ -939,9 +942,9 @@ class TestSectionsHttpContract:
             assert row["section_id"] is None
             assert row["url_match"] == "/ws/test"
 
-        # Их rules целы: удаление секции не касается ни целей, ни правил (BR-3).
+        # Их правила целы: удаление секции не касается ни целей, ни правил (BR-3).
         conn = await database.get_db()
-        rows = await conn.fetch("SELECT id FROM rules ORDER BY id")
+        rows = await conn.fetch("SELECT id FROM scenario_rules ORDER BY id")
         assert [r["id"] for r in rows] == sorted([rule_first, rule_second])
 
         # Удалённой секции в списке нет.
@@ -1147,18 +1150,15 @@ class TestSectionOrderIndex:
         # не сработал, пропуск — что часть INSERT'ов потеряна, а 500 вместо 200
         # — что ретрай исчерпан (дефект crud.create_section, а не теста).
         assert len(rows) == _CONCURRENT_CREATE_COUNT, rows
-        assert sorted(indexes) == list(
-            range(_CONCURRENT_CREATE_COUNT)), indexes
-        assert len(
-            set(indexes)) == _CONCURRENT_CREATE_COUNT, f"дубли order_index: {indexes}"
+        assert sorted(indexes) == list(range(_CONCURRENT_CREATE_COUNT)), indexes
+        assert len(set(indexes)) == _CONCURRENT_CREATE_COUNT, f"дубли order_index: {indexes}"
         # Все 5 секций созданы (по именам), а не «4 созданы, одна потеряна».
         assert sorted(row["name"] for row in rows) == sorted(names)
 
         # HTTP-список согласован с БД: порядок и непрерывность видны клиенту
         # (FR-S-12, AC-22) без дополнительных запросов.
         listed = (await client.get("/api/sections")).json()
-        assert [s["order_index"]
-                for s in listed] == list(range(_CONCURRENT_CREATE_COUNT))
+        assert [s["order_index"] for s in listed] == list(range(_CONCURRENT_CREATE_COUNT))
         assert len({s["id"] for s in listed}) == _CONCURRENT_CREATE_COUNT
 
     async def test_delete_section_compacts_order(self, client):
@@ -1174,8 +1174,7 @@ class TestSectionOrderIndex:
         assert resp.json() == {"ok": True, "released": 0}
 
         rows = await _sections_in_order()
-        assert [row["id"] for row in rows] == [
-            first, third], "относительный порядок нарушен"
+        assert [row["id"] for row in rows] == [first, third], "относительный порядок нарушен"
         # Компакция обязательна: «0, 2» означало бы, что _compact_order_index не
         # вызван, и порядок перестал бы быть перестановкой 0..N-1 (BR-22, К-4).
         assert [row["order_index"] for row in rows] == [0, 1]
@@ -1251,27 +1250,29 @@ class TestSectionOrderIndex:
             # транзакция откатила бы его целиком.
             after = [(row["id"], row["order_index"]) for row in await _sections_in_order()]
             assert after == expected, f"{label}: порядок в БД изменился после 422"
-            assert all(index >= 0 for _,
-                       index in after), f"{label}: order_index отрицательный"
+            assert all(index >= 0 for _, index in after), f"{label}: order_index отрицательный"
             listed = (await client.get("/api/sections")).json()
-            assert [s["id"] for s in listed] == [
-                c, a, b], f"{label}: список изменился"
-            assert [s["order_index"] for s in listed] == [
-                0, 1, 2], f"{label}: порядок в ответе"
+            assert [s["id"] for s in listed] == [c, a, b], f"{label}: список изменился"
+            assert [s["order_index"] for s in listed] == [0, 1, 2], f"{label}: порядок в ответе"
 
 
 # --------------------------------------------------------------------------
 # PY-п.24, PY-п.25: серверная сторона массового удаления (PD-05, AC-59, И-2)
 # --------------------------------------------------------------------------
 async def _rule_rows(socket: str) -> list[dict]:
-    """Правила цели из БД: сохранность ``rules`` сверяется построчно.
+    """Правила цели из БД: сохранность ``scenario_rules`` сверяется построчно.
 
-    Сравнения «по количеству» недостаточно: ``delete_setting`` удаляет правила
-    тем же вызовом, что и цель, поэтому регрессия могла бы изменить строку
-    правила (например ``enabled`` или ``match_count``), сохранив их число.
+    Сравнения «по количеству» недостаточно: регрессия могла бы изменить
+    строку правила (например ``enabled`` или ``match_count``), сохранив их
+    число. После миграции 003 правила принадлежат сценариям цели.
     """
     conn = await database.get_db()
-    rows = await conn.fetch("SELECT * FROM rules WHERE socket = $1 ORDER BY id", socket)
+    rows = await conn.fetch(
+        "SELECT sr.* FROM scenario_rules sr "
+        "JOIN scenarios s ON s.id = sr.scenario_id "
+        "WHERE s.socket = $1 ORDER BY sr.id",
+        socket,
+    )
     return [dict(row) for row in rows]
 
 
@@ -1280,27 +1281,19 @@ class TestMassDeleteServerSide:
 
     Клиент выполняет массовое удаление через ``allSettledLimited`` (``03 §8.4``):
     запросы отправляются независимо, отказ одного не отменяет остальные и не
-    прерывает пачку. Сервер обязан это поддерживать — 409 на одну цель не
-    влияет ни на соседние цели, ни на её правила, ни на сценарий.
+    прерывает пачку. После миграции 003 (R-Q3) удаление цели каскадно удаляет
+    её сценарии и правила — 409 «target has scenarios» больше не существует.
     """
 
-    async def test_mass_delete_partial_success(self, client):
-        """PY-п.24: 3 цели, одна со сценарием → ``[200, 409, 200]``; в БД
-        осталась ровно одна (защищённая) цель, её ``rules`` целы, сценарий не
-        повреждён."""
+    async def test_mass_delete_cascades_scenarios(self, client):
+        """3 цели с правилами, у средней ещё сценарий → ``[200, 200, 200]``;
+        в БД не осталось ни целей, ни сценариев, ни правил."""
         sockets = ("WS1", "WS2", "WS3")
         for number, socket in enumerate(sockets, start=1):
             await _create_target(socket, url_match=f"/ws/{number}")
             await _create_rule(socket, new_value=f"value-{number}")
-        # Защищена только средняя цель: любой сценарий на socket даёт 409
-        # (ADR-004 из ``QA_SIMULATOR_ARCHITECTURE.md``, политика ARCH-001 —
-        # активный сценарий или нет, не важно).
+        # Дополнительный сценарий средней цели тоже удаляется каскадно.
         scenario = await _create_scenario(client, "WS2", name="Guard")
-        before = (await client.get(f"/api/scenarios/{scenario['id']}")).json()
-
-        protected_row = await _target_row("WS2")
-        protected_rules = await _rule_rows("WS2")
-        assert protected_rules, "до удаления у защищённой цели должны быть правила"
 
         # Эмуляция ``allSettledLimited``: ПОСЛЕДОВАТЕЛЬНЫЙ цикл, в котором отказ
         # не прерывает пачку, а результаты собираются в порядке запросов —
@@ -1309,46 +1302,30 @@ class TestMassDeleteServerSide:
         for socket in sockets:
             resp = await client.delete(f"/api/settings/{socket}")
             codes.append(resp.status_code)
-            if resp.status_code == 409:
-                detail = resp.json()["detail"]
-                # Строковый detail доменной ошибки, а не массив Pydantic (К-1).
-                assert isinstance(detail, str), resp.text
-                assert detail == "target has scenarios", detail
-            else:
-                assert resp.status_code == 200, f"{socket}: {resp.text}"
-                assert resp.json() == {"ok": True}
-        assert codes == [200, 409, 200], codes
+            assert resp.status_code == 200, f"{socket}: {resp.text}"
+            assert resp.json() == {"ok": True}
+        assert codes == [200, 200, 200], codes
 
-        # В БД осталась ровно одна цель — защищённая.
-        listed = (await client.get("/api/settings")).json()
-        assert [target["socket"] for target in listed] == ["WS2"], listed
-        # Её строка не изменена: ни ``section_id``, ни ``enabled``, ни
-        # ``url_match`` — 409 не имеет побочных эффектов.
-        assert await _target_row("WS2") == protected_row
-        # Её ``rules`` целы (построчно, включая ``match_count`` и ``created_at``).
-        assert await _rule_rows("WS2") == protected_rules
-        # Правила удалённых целей исчезли вместе с целями (``delete_setting``).
-        rules = (await client.get("/api/rules")).json()
-        assert {rule["socket"] for rule in rules} == {"WS2"}, rules
+        # Целей, сценариев и правил не осталось.
+        assert (await client.get("/api/settings")).json() == []
+        assert (await client.get("/api/scenarios")).json() == []
+        conn = await database.get_db()
+        assert await conn.fetchval("SELECT COUNT(*) FROM scenario_rules") == 0
+        # Сценарий средней цели удалён вместе с ней.
+        gone = await client.get(f"/api/scenarios/{scenario['id']}")
+        assert gone.status_code == 404, gone.text
 
-        # Сценарий не повреждён: и в списке (агрегат ``rules_count``), и в
-        # деталях (весь документ целиком).
-        scenarios = (await client.get("/api/scenarios")).json()
-        assert [item["id"]
-                for item in scenarios] == [scenario["id"]], scenarios
-        assert scenarios[0]["socket"] == "WS2"
-        assert scenarios[0]["rules_count"] == 1
-        after = (await client.get(f"/api/scenarios/{scenario['id']}")).json()
-        assert after == before, "сценарий изменён чужим удалением"
+        # Отказ одного запроса не влияет на остальных: повторное удаление
+        # уже удалённой цели — 404, пачка не прерывается.
+        again = await client.delete("/api/settings/WS2")
+        assert again.status_code == 404
 
-    async def test_delete_target_with_scenario_409(self, client):
-        """PY-п.25 (И-2, BR-4): регрессия ADR-004 — удаление цели, на которую
-        ссылается сценарий, → **409** ``"target has scenarios"``.
+    async def test_delete_target_with_scenario_cascade(self, client):
+        """Удаление цели со сценарием и привязкой к секции → 200, каскад.
 
         Цель намеренно привязана к секции: миграция 002 добавила
-        ``settings.section_id``, новый роутер и новую ветку обработки ошибок в
-        ``routers/settings.py``. Тест подтверждает, что существующее поведение
-        защиты цели от удаления при этом не изменилось.
+        ``settings.section_id``. Тест подтверждает, что каскадное удаление
+        цели (миграция 003) не затрагивает саму секцию (FR-S-11, BR-3).
         """
         await _create_target("WS1", url_match="/ws/guarded")
         await _create_rule("WS1")
@@ -1356,33 +1333,17 @@ class TestMassDeleteServerSide:
         await _bind_section("WS1", section_id)
         scenario = await _create_scenario(client, "WS1", name="Guard")
 
-        row_before = await _target_row("WS1")
-        rules_before = await _rule_rows("WS1")
-
         resp = await client.delete("/api/settings/WS1")
-        assert resp.status_code == 409, resp.text
-        detail = resp.json()["detail"]
-        assert isinstance(detail, str), resp.json()
-        assert detail == "target has scenarios", detail
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"ok": True}
 
-        # Отказ не оставил побочных эффектов: цель, её правило, привязка к
-        # секции и сценарий — на месте.
-        assert await _target_row("WS1") == row_before
-        assert await _section_id_of("WS1") == section_id
-        assert await _rule_rows("WS1") == rules_before
+        # Цель, её правила и сценарий удалены каскадно.
+        assert await _rule_rows("WS1") == []
         alive = await client.get(f"/api/scenarios/{scenario['id']}")
-        assert alive.status_code == 200, alive.text
-
-        # После удаления сценария защита снимается: та же цель удаляется (200).
-        removed = await client.delete(f"/api/scenarios/{scenario['id']}")
-        assert removed.status_code == 200, removed.text
-        deleted = await client.delete("/api/settings/WS1")
-        assert deleted.status_code == 200, deleted.text
-        assert deleted.json() == {"ok": True}
+        assert alive.status_code == 404, alive.text
         # Повторное удаление — 404: цели больше нет (а не 409 и не 200).
         again = await client.delete("/api/settings/WS1")
         assert again.status_code == 404, again.text
-        assert await _rule_rows("WS1") == []
         # Секция удалением цели не затронута (FR-S-11, BR-3).
         sections = (await client.get("/api/sections")).json()
         assert [section["id"] for section in sections] == [section_id]
@@ -1394,8 +1355,7 @@ class TestMassDeleteServerSide:
 # Форма бакета задаётся ``services._new_bucket`` и ``services._empty_dir``.
 # Файл ``services.py`` заморожен (И-3, NO CHANGE), поэтому состав ключей —
 # часть контракта аддона (``mitmproxy/addon.py``), а не деталь реализации.
-_BUCKET_KEYS = {"url_match", "enabled",
-                "kind", "method", "request", "response"}
+_BUCKET_KEYS = {"url_match", "enabled", "kind", "method", "request", "response"}
 _DIRECTION_KEYS = {"set_keys", "replace_values", "set_paths", "body"}
 
 
@@ -1412,8 +1372,7 @@ def _assert_no_section_trace(payload: dict) -> None:
     for socket, bucket in payload.items():
         assert set(bucket) == _BUCKET_KEYS, f"{socket}: {sorted(bucket)}"
         for direction in ("request", "response"):
-            assert set(bucket[direction]
-                       ) == _DIRECTION_KEYS, f"{socket}.{direction}"
+            assert set(bucket[direction]) == _DIRECTION_KEYS, f"{socket}.{direction}"
 
 
 class TestInternalRulesPayloadInvariant:
@@ -1482,8 +1441,7 @@ class TestInternalRulesPayloadInvariant:
         assert reordered.status_code == 200, reordered.text
         assert [section["order_index"] for section in reordered.json()] == [0]
         rows = await _sections_in_order()
-        assert [(row["id"], row["order_index"])
-                for row in rows] == [(section_id, 0)]
+        assert [(row["id"], row["order_index"]) for row in rows] == [(section_id, 0)]
         await assert_unchanged("изменение order_index")
 
         # Шаг 5. Отвязать одну цель (``section_id: null`` — BR-12, PD-12).

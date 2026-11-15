@@ -8,9 +8,14 @@ import { t } from "./i18n.js";
 import {
   $, el, esc, toast, nameBadge, confirmDialog, prettyJSON, dirLabel, dirOptions,
   KIND_BADGE, KIND_LABEL, skeletonRows, iconBtn,
+  ruleEditor, renderFieldsInto, flatten,
 } from "./utils.js";
 import { loadTargets } from "./targets.js";
-import { ruleForm } from "./rules.js";
+import { ruleForm } from "./ruleForm.js";
+import {
+  normalizeDraftRule, mergeDraftEdit, draftOverriddenRules, isDraftOverridden,
+  hasTrafficForSocket, ruleBadgeState, templateMessageOptions,
+} from "./rulesCore.js";
 
 // Переходные бейджи «применяется…» после активации (UX §6.1.2): id → таймер.
 const applyingTimers = new Map();
@@ -97,8 +102,8 @@ function scenarioRow(s) {
     kBadge.textContent = KIND_LABEL[kind] || "WS";
     right.append(tBadge, kBadge);
   } else {
-    // Зарезервировано (PR-05): в MVP недостижимо — цель со сценариями не
-    // удаляется (ADR-004/ARCH-001); бейдж без QA-покрытия.
+    // Зарезервировано (PR-05): в норме недостижимо — удаление цели каскадно
+    // удаляет её сценарии (R-Q3); бейдж без QA-покрытия.
     const miss = el("span", "px-1.5 py-0.5 rounded border text-xs bg-amber-500/15 text-amber-300 border-amber-500/40");
     miss.textContent = t("scen.targetMissing");
     miss.title = s.socket;
@@ -228,19 +233,38 @@ function renderBanner(activeCount) {
 export function renderScenariosList() {
   const panel = $("#scenariosPanel");
   if (!panel) return;
-  const items = state.scenarios || [];
+  // Фильтр по цели (R-Q4): «→ Сценарии» из таблицы целей ставит
+  // state.scenFilterSocket; пустое значение — все сценарии.
+  const filter = state.scenFilterSocket || "";
+  const items = filter
+    ? (state.scenarios || []).filter((s) => s.socket === filter)
+    : (state.scenarios || []);
   renderBanner(items.filter((s) => s.status === "active").length);
   panel.innerHTML = "";
   const card = el("div", "bg-panel border border-edge rounded-lg p-4");
   if (!items.length) {
-    // Empty state (UX §4.5): иконка + заголовок + подсказка + CTA.
     const empty = el("div", "text-center text-slate-500 py-20");
-    empty.innerHTML = `<div class="text-4xl mb-2">🎬</div>
-      <div>${esc(t("empty.noScenarios"))}</div>
-      <div class="text-xs text-slate-600 mt-1">${esc(t("empty.noScenariosHint"))}</div>`;
-    const cta = el("button", "mt-4 px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm", esc(t("scen.new")));
-    cta.addEventListener("click", () => openScenarioEditor(null));
-    empty.appendChild(cta);
+    if (filter) {
+      // Цель выбрана, но сценариев у неё нет — empty state фильтра + сброс.
+      empty.innerHTML = `<div class="text-4xl mb-2">🎬</div>
+        <div>${esc(t("scen.filterEmpty", { name: filter }))}</div>`;
+      const clear = el("button", "mt-4 px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 text-sm", esc(t("scen.filterClear")));
+      clear.addEventListener("click", () => {
+        state.scenFilterSocket = "";
+        const sel = $("#scenFilterSocket");
+        if (sel) sel.value = "";
+        renderScenariosList();
+      });
+      empty.appendChild(clear);
+    } else {
+      // Empty state (UX §4.5): иконка + заголовок + подсказка + CTA.
+      empty.innerHTML = `<div class="text-4xl mb-2">🎬</div>
+        <div>${esc(t("empty.noScenarios"))}</div>
+        <div class="text-xs text-slate-600 mt-1">${esc(t("empty.noScenariosHint"))}</div>`;
+      const cta = el("button", "mt-4 px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm", esc(t("scen.new")));
+      cta.addEventListener("click", () => openScenarioEditor(null));
+      empty.appendChild(cta);
+    }
     card.appendChild(empty);
   } else {
     const list = el("div", "space-y-2");
@@ -262,9 +286,15 @@ export async function loadScenariosView() {
   panel.innerHTML = "";
   panel.appendChild(card);
   try {
-    await loadTargets(); // свежие цели для nameBadge/KIND_BADGE (паттерн loadRules)
-    const scenarios = await api("/api/scenarios");
+    await loadTargets(); // свежие цели для nameBadge/KIND_BADGE и #scenFilterSocket
+    // Шаблоны нужны редактору сценария («+ из шаблона», R-Q6) — грузятся вместе
+    // со списком, чтобы панель не зависела от посещения вкладки «Шаблоны».
+    const [scenarios, messages] = await Promise.all([
+      api("/api/scenarios"),
+      api("/api/messages"),
+    ]);
     state.scenarios = scenarios;
+    state.messagesData = messages;
     renderScenariosList();
   } catch (e) {
     state.scenarios = [];
@@ -299,6 +329,8 @@ const editor = {
   saving: false,        // запрос сохранения в полёте (UX §5.9)
   editingRule: null,    // правило черновика, раскрытое в форме правки (ссылка)
   addFormOpen: false,   // раскрыта форма добавления правила
+  tplOpen: false,       // раскрыта панель «+ из шаблона» (R-Q6)
+  tplMsgId: "",         // id выбранного шаблона ("" = не выбран)
 };
 let overlayEl = null;        // оверлей модала (создаётся один раз, паттерн #confirmOverlay)
 let confirmingClose = false; // guard от повторного confirm (Esc поверх диалога)
@@ -366,9 +398,7 @@ export async function openScenarioEditor(id = null, prefill = null) {
   editor.description = detail.description || "";
   editor.socket = detail.socket;
   editor.status = detail.status || "inactive";
-  editor.rules = [...(detail.rules || [])]
-    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
-    .map(normalizeDraftRule);
+  editor.rules = rulesFromDetail(detail);
   showEditor();
   // Режим edit: фокус на кнопке закрытия (UX §8, PR-04).
   const closeBtn = overlayEl.querySelector("[data-scen-close]");
@@ -380,7 +410,17 @@ function resetEditor() {
     open: false, id: null, originalName: "", status: "inactive",
     name: "", description: "", socket: "", rules: [],
     dirty: false, saving: false, editingRule: null, addFormOpen: false,
+    tplOpen: false, tplMsgId: "",
   });
+}
+
+// Правила сценария → черновик: порядок order_index, диагностика сохраняется
+// (normalizeDraftRule из rulesCore.js). Единый источник для открытия редактора
+// и пересинхронизации после generate-rules.
+function rulesFromDetail(detail) {
+  return [...(detail.rules || [])]
+    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+    .map(normalizeDraftRule);
 }
 
 function showEditor() {
@@ -478,6 +518,11 @@ function buildModal() {
   panel.innerHTML = "";
   panel.append(buildHeader(), buildBody(), buildFooter());
   renderTargetHint();
+  // Секция правил рисуется СРАЗУ: buildBody только создаёт пустые контейнеры.
+  // Без этого черновик не виден до первого клика («+ Добавить», смена цели),
+  // а при смене языка открытый редактор терял список правил. В 2.0.0 редактор
+  // сценария — единственное место, где правила видны и правятся.
+  renderRulesSection();
 }
 
 // --- Шапка: заголовок, статус-бейдж + тумблер (edit-режим), ✕ ---
@@ -608,6 +653,8 @@ function buildBody() {
       // (UX §5.4, паттерн #msgSocket из app.js) и подписи в строках черновика.
       syncDraftFormDirections();
       renderRulesList();
+      // Опции селекта шаблонов зависят от цели — выбор сбрасывается.
+      resetTemplateSelection();
     });
     targetSec.append(sel, hint, err);
   }
@@ -621,18 +668,31 @@ function buildBody() {
   listWrap.dataset.scenRules = "1";
   const bannerWrap = el("div");
   bannerWrap.dataset.scenConflict = "1";
-  const addBtn = el("button", "mt-2 text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300", esc(t("scen.addRule")));
+  const btnRow = el("div", "mt-2 flex flex-wrap items-center gap-2");
+  const addBtn = el("button", "text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300", esc(t("scen.addRule")));
   addBtn.type = "button";
   addBtn.addEventListener("click", () => {
     editor.addFormOpen = true;
     editor.editingRule = null; // одна форма правила за раз
+    editor.tplOpen = false;
     renderRulesSection();
     const typeSel = overlayEl.querySelector('[data-scen-addform] [name="rule_type"]');
     if (typeSel) typeSel.focus();
   });
+  // «+ из шаблона» (R-Q6): генерация set_path/set_body внутри ЭТОГО сценария.
+  const tplBtn = el("button", "text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300", esc(t("scen.fromTemplate")));
+  tplBtn.type = "button";
+  tplBtn.addEventListener("click", () => {
+    editor.tplOpen = !editor.tplOpen;
+    if (editor.tplOpen) { editor.addFormOpen = false; editor.editingRule = null; }
+    renderRulesSection();
+  });
+  btnRow.append(addBtn, tplBtn);
   const addFormWrap = el("div");
   addFormWrap.dataset.scenAddform = "1";
-  rulesSec.append(listWrap, bannerWrap, addBtn, addFormWrap);
+  const tplWrap = el("div");
+  tplWrap.dataset.scenTpl = "1";
+  rulesSec.append(listWrap, bannerWrap, btnRow, addFormWrap, tplWrap);
   body.appendChild(rulesSec);
 
   return body;
@@ -726,24 +786,12 @@ function renderTargetHint() {
   hint.textContent = t("scen.targetHint", { url });
 }
 
-// Привести правило к полям черновика (формат ruleForm-payload / ScenarioRuleIn).
-function normalizeDraftRule(r) {
-  return {
-    rule_type: r.rule_type,
-    match_key: r.match_key ?? null,
-    match_value: r.match_value ?? null,
-    new_value: r.new_value ?? "",
-    value_type: r.value_type || "string",
-    direction: r.direction || "response",
-    enabled: r.enabled !== false,
-  };
-}
-
 function renderRulesSection() {
   if (!editor.open || !overlayEl) return;
   renderRulesList();
   renderConflictBanner();
   renderAddForm();
+  renderTemplatePanel();
 }
 
 // Список черновика: номер, тег типа, направление, описатель, вкл, ↑/↓, ✎, ✕.
@@ -752,6 +800,8 @@ function renderRulesList() {
   if (!listWrap) return;
   listWrap.innerHTML = "";
   const kind = currentKind();
+  // Трафик по цели сценария — один расчёт на список (бейдж «нет совпадений»).
+  const hasTraffic = hasTrafficForSocket(state.logs, editor.socket);
   if (!editor.rules.length) {
     // Пустой черновик — текст, не блокировка: сохранение без правил допустимо.
     const empty = el("div", "text-slate-500 text-sm space-y-1");
@@ -761,7 +811,7 @@ function renderRulesList() {
     return;
   }
   editor.rules.forEach((rule, i) => {
-    listWrap.appendChild(draftRuleRow(rule, i, kind));
+    listWrap.appendChild(draftRuleRow(rule, i, kind, hasTraffic));
     if (editor.editingRule === rule) {
       // Форма правки под строкой (паттерн detail из rules.js).
       const wrap = el("div", "bg-base/60 border border-edge rounded-md px-3 py-2");
@@ -771,8 +821,9 @@ function renderRulesList() {
   });
 }
 
-// Строка правила черновика — компактная версия ruleRow (UX §5.5).
-function draftRuleRow(rule, index, kind) {
+// Строка правила черновика — компактная версия ruleRow (UX §5.5) плюс
+// диагностика match_count/last_match_at и бейдж перекрытия (R-Q6б).
+function draftRuleRow(rule, index, kind, hasTraffic) {
   const row = el("div", "flex flex-wrap items-center gap-2 bg-panel border border-edge rounded-md px-3 py-2 text-sm");
   // Порядковый номер в квадратике (порядок = порядок применения).
   row.appendChild(el("span", "w-6 h-6 flex items-center justify-center rounded border border-edge bg-panel2 text-xs text-slate-600 tabular-nums shrink-0", String(index + 1)));
@@ -786,8 +837,18 @@ function draftRuleRow(rule, index, kind) {
   row.appendChild(ruleDescriptor(rule));
   row.appendChild(el("span", "text-xs text-slate-500", `(${esc(rule.value_type || "string")})`));
 
+  // Бейджи конфликта и диагностики — паритет с ruleRow вкладки «Правила».
+  const overridden = isDraftOverridden(rule, editor.rules);
+  if (overridden) {
+    const cb = el("span", "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-xs whitespace-nowrap", esc(t("rule.overridden")));
+    cb.title = t("rule.conflictHint");
+    row.appendChild(cb);
+  }
+  const badge = draftRuleBadge(rule, overridden, hasTraffic);
+  if (badge) row.appendChild(badge);
+
   const controls = el("div", "ml-auto flex items-center gap-1");
-  // Чекбокс «вкл» (rule.on) — без перестройки строки, обновляется только banner.
+  // Чекбокс «вкл» (rule.on): бейджи строк и banner пересчитываются.
   const onLbl = el("label", "flex items-center gap-1 text-xs text-slate-400 cursor-pointer px-1");
   const onChk = el("input");
   onChk.type = "checkbox";
@@ -796,6 +857,9 @@ function draftRuleRow(rule, index, kind) {
   onChk.addEventListener("change", () => {
     rule.enabled = onChk.checked;
     markDirty();
+    // Бейджи зависят от enabled ВСЕХ правил черновика (set_body перекрывает
+    // set_path) — перерисовывается список, как при перемещении правила.
+    renderRulesList();
     renderConflictBanner();
   });
   onLbl.append(onChk, " " + t("rule.on"));
@@ -829,21 +893,45 @@ function draftRuleRow(rule, index, kind) {
   return row;
 }
 
+// Бейдж диагностики строки: состояние выбирает чистый ruleBadgeState
+// (rulesCore.js), классы и тексты — здесь (BR-21). null = бейджа нет
+// (перекрытое правило не показывает счётчик совпадений).
+function draftRuleBadge(rule, overridden, hasTraffic) {
+  const st = ruleBadgeState(rule, { overridden, hasTraffic });
+  const base = "px-1.5 py-0.5 rounded border text-xs whitespace-nowrap ";
+  const slate = base + "bg-slate-600/20 text-slate-400 border-slate-600/40";
+  if (st.kind === "disabled") return el("span", slate, esc(t("rule.disabledBadge")));
+  if (st.kind === "overridden") return null;
+  if (st.kind === "matches") {
+    // window.relativeTime — глобаль из traffic.js: импорт создал бы цикл
+    // (traffic.js → targets.js), поэтому паритет с ruleRow.
+    const last = st.last ? window.relativeTime(st.last) : "";
+    return el("span", base + "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+      `● ${st.count} ${esc(t("rule.matches"))}${last ? " · " + esc(last) : ""}`);
+  }
+  if (st.kind === "noMatches") {
+    const b = el("span", base + "bg-amber-500/15 text-amber-300 border-amber-500/40", esc(t("rule.noMatches")));
+    b.title = t("rule.whyUnchanged");
+    return b;
+  }
+  return el("span", slate, esc(t("rule.activeBadge")));
+}
+
 // Описатель преобразования — тот же формат текста, что в ruleRow (rules.js).
 function ruleDescriptor(rule) {
   const rt = rule.rule_type;
   let html;
   if (rt === "set_key") {
-    html = `ключ <b class="text-slate-200">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+    html = `${esc(t("rule.keyDescr"))} <b class="text-slate-200">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   } else if (rt === "set_path") {
-    html = `путь <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+    html = `${esc(t("rule.pathDescr"))} <b class="text-slate-200 font-mono">${esc(rule.match_key)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   } else if (rt === "set_body") {
     const pretty = prettyJSON(String(rule.new_value || ""));
     const firstLine = pretty.split("\n")[0];
     const short = firstLine.length > 80 ? firstLine.slice(0, 80) + "…" : firstLine;
     html = `${esc(t("rule.bodyDescr"))} <code class="text-emerald-300 font-mono text-xs bg-slate-900/50 rounded px-1.5 py-0.5" title="${esc(pretty)}">${esc(short)}</code>`;
   } else {
-    html = `значение <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
+    html = `${esc(t("rule.valueDescr"))} <b class="text-slate-200">${esc(rule.match_value)}</b> → <b class="text-emerald-300">${esc(rule.new_value)}</b>`;
   }
   const span = el("span", rule.enabled === false ? "opacity-60" : "");
   span.innerHTML = html;
@@ -866,10 +954,11 @@ function draftRuleEditForm(rule) {
       editor.editingRule = null;
       renderRulesSection();
     },
-    // Сохранить — применить правку к черновику и свернуть форму.
+    // Сохранить — применить правку к черновику и свернуть форму. Диагностика
+    // переносится ровно тогда, когда её сохранит сервер (mergeDraftEdit).
     (payload) => {
       const idx = editor.rules.indexOf(rule);
-      if (idx >= 0) editor.rules[idx] = normalizeDraftRule(payload);
+      if (idx >= 0) editor.rules[idx] = mergeDraftEdit(rule, payload);
       editor.editingRule = null;
       markDirty();
       renderRulesSection();
@@ -902,21 +991,13 @@ function syncDraftFormDirections() {
   });
 }
 
-// --- Banner конфликта set_body → set_path в черновике (переиспользование
-// паттерна rules.js, UX §5.5) ---
-function draftOverriddenRules() {
-  const dirsOverlap = (d1, d2) => d1 === "both" || d2 === "both" || d1 === d2;
-  return editor.rules.filter((r) =>
-    r.rule_type === "set_path" && r.enabled !== false &&
-    editor.rules.some((b) =>
-      b.rule_type === "set_body" && b.enabled !== false && dirsOverlap(b.direction, r.direction)));
-}
-
+// --- Banner конфликта set_body → set_path в черновике: детекция в rulesCore.js
+// (чистая, покрыта node-тестами), отрисовка — здесь (UX §5.5) ---
 function renderConflictBanner() {
   const wrap = overlayEl && overlayEl.querySelector("[data-scen-conflict]");
   if (!wrap) return;
   wrap.innerHTML = "";
-  const overridden = draftOverriddenRules();
+  const overridden = draftOverriddenRules(editor.rules);
   if (!overridden.length) return;
   const banner = el("div", "flex flex-wrap items-center gap-2 bg-amber-500/10 border border-amber-500/40 rounded-md px-3 py-2 text-sm");
   banner.innerHTML = `
@@ -932,11 +1013,196 @@ function renderConflictBanner() {
 }
 
 // ---------------------------------------------------------------------------
+// «+ из шаблона» (R-Q6): генерация правил внутри сценария — поток перенесён из
+// вкладки «Правила». Выбор шаблона → правка полей → set_path по изменённым
+// полям (или по всем) / одно set_body на всё тело направления. Массовых
+// действий над правилами сценария нет.
+// ---------------------------------------------------------------------------
+function renderTemplatePanel() {
+  const wrap = overlayEl.querySelector("[data-scen-tpl]");
+  if (!wrap) return;
+  if (!editor.tplOpen) { wrap.innerHTML = ""; return; }
+  // Панель уже построена — не перестраиваем: правки полей шаблона в
+  // ruleEditor.current и раскрытое дерево не должны сбрасываться при каждой
+  // перерисовке списка правил.
+  if (wrap.childElementCount) return;
+
+  const panel = el("div", "mt-2 bg-base/60 border border-edge rounded-md px-3 py-2 space-y-2");
+  panel.appendChild(el("div", "text-xs text-slate-500", esc(t("scen.tplHint"))));
+  const sel = el("select", "bg-panel border border-edge rounded px-2 py-1.5 text-sm w-full max-w-sm");
+  sel.innerHTML = `<option value="">${esc(t("rules.savedTemplateOpt"))}</option>` +
+    templateMessageOptions(state.messagesData, editor.socket).map((m) =>
+      `<option value="${m.id}">${esc(m.name)}${m.noTarget ? ` (${esc(t("rules.noTargetTag"))})` : ""}</option>`
+    ).join("");
+  sel.value = editor.tplMsgId;
+  sel.addEventListener("change", () => {
+    editor.tplMsgId = sel.value;
+    loadTemplateMessage(sel.value);
+  });
+  panel.appendChild(sel);
+
+  // Редактор полей шаблона — тот же renderFieldsInto, что во вкладке «Шаблоны».
+  const msgWrap = el("div", "hidden space-y-2");
+  msgWrap.dataset.scenTplEditor = "1";
+  const head = el("div", "flex flex-wrap items-center gap-2");
+  head.appendChild(el("span", "text-xs text-slate-500", esc(t("rules.templateLabel"))));
+  const title = el("span", "text-sm font-medium text-slate-200");
+  title.dataset.scenTplTitle = "1";
+  head.append(title, el("span", "text-xs text-slate-600", esc(t("rules.editHint"))));
+  const closeMsg = el("button", "ml-auto text-slate-500 hover:text-slate-300 text-sm", "✕");
+  closeMsg.type = "button";
+  closeMsg.title = t("scen.closeTitle");
+  closeMsg.setAttribute("aria-label", t("scen.closeTitle"));
+  closeMsg.addEventListener("click", () => {
+    editor.tplMsgId = "";
+    sel.value = "";
+    loadTemplateMessage("");
+  });
+  head.appendChild(closeMsg);
+  const fields = el("div", "space-y-1 max-h-[300px] overflow-auto");
+  fields.dataset.scenTplFields = "1";
+
+  const actions = el("div", "flex flex-wrap items-center gap-2 pt-2 border-t border-edge");
+  const genBtn = el("button", "px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm", esc(t("rules.genFromTemplate")));
+  genBtn.type = "button";
+  genBtn.addEventListener("click", () => generateFromTemplate("path"));
+  const bodyBtn = el("button", "px-3 py-1.5 rounded bg-fuchsia-600/80 hover:bg-fuchsia-600 text-white text-sm", esc(t("rules.bodyFromTemplate")));
+  bodyBtn.type = "button";
+  bodyBtn.title = t("rules.bodyHint");
+  bodyBtn.addEventListener("click", () => generateFromTemplate("body"));
+  const allLbl = el("label", "flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer");
+  allLbl.title = t("rules.allFieldsHint");
+  const allChk = el("input");
+  allChk.type = "checkbox";
+  // Класс gen-all-chk — чтобы чекбокс вкладки «Шаблоны» синхронизировал этот
+  // (app.js); сам он создаётся динамически, поэтому привязка здесь.
+  allChk.className = "gen-all-chk accent-emerald-500";
+  allChk.checked = state.genAllFields;
+  allChk.addEventListener("change", () => {
+    state.genAllFields = allChk.checked;
+    document.querySelectorAll(".gen-all-chk").forEach((x) => { x.checked = state.genAllFields; });
+  });
+  allLbl.append(allChk, el("span", "", esc(t("rules.allFieldsLabel"))));
+  const count = el("span", "text-xs text-slate-400 ml-auto");
+  count.dataset.scenTplCount = "1";
+  actions.append(genBtn, bodyBtn, allLbl, count);
+  msgWrap.append(head, fields, actions);
+  panel.appendChild(msgWrap);
+  wrap.appendChild(panel);
+  loadTemplateMessage(editor.tplMsgId);
+}
+
+// Смена цели сценария обнуляет выбранный шаблон: опции селекта (шаблоны этой
+// цели + шаблоны без цели) зависят от цели, а сервер отклонит чужую цель (400).
+function resetTemplateSelection() {
+  editor.tplMsgId = "";
+  ruleEditor.msg = null;
+  const wrap = overlayEl && overlayEl.querySelector("[data-scen-tpl]");
+  if (wrap) wrap.innerHTML = "";
+  renderTemplatePanel();
+}
+
+// Показать поля шаблона. Повторный показ ТОГО ЖЕ шаблона (перестройка модала
+// при смене языка) рисует поля из ruleEditor.current — несохранённые правки
+// шаблона переживают перерисовку (UX §12.2 п.7).
+function loadTemplateMessage(id) {
+  const wrap = overlayEl && overlayEl.querySelector("[data-scen-tpl-editor]");
+  if (!wrap) return;
+  if (!id) {
+    ruleEditor.msg = null;
+    wrap.classList.add("hidden");
+    return;
+  }
+  if (!ruleEditor.msg || String(ruleEditor.msg.id) !== String(id)) {
+    const m = (state.messagesData || []).find((x) => String(x.id) === String(id));
+    if (!m) {
+      ruleEditor.msg = null;
+      wrap.classList.add("hidden");
+      return;
+    }
+    try {
+      ruleEditor.msg = m;
+      ruleEditor.raw = JSON.parse(m.raw_json);
+      ruleEditor.current = JSON.parse(m.edited_json);
+      ruleEditor.rawFlat = flatten(ruleEditor.raw);
+    } catch (e) {
+      toast(t("gen.parseFail", { err: e.message }), "err");
+      return;
+    }
+  }
+  wrap.querySelector("[data-scen-tpl-title]").textContent = ruleEditor.msg.name;
+  renderFieldsInto(ruleEditor, wrap.querySelector("[data-scen-tpl-fields]"), wrap.querySelector("[data-scen-tpl-count]"));
+  wrap.classList.remove("hidden");
+}
+
+// Генерация правил из шаблона ВНУТРЬ сценария: mode="path" — set_path по
+// изменённым полям (all=true — по всем листьям), mode="body" — одно set_body
+// на направление шаблона. Счётчики совпадений не переносятся: сервер делает
+// upsert и начинает диагностику заново (R-Q6).
+async function generateFromTemplate(mode) {
+  const m = ruleEditor.msg;
+  if (!m || editor.saving || confirmingClose) return;
+  if (!editor.socket) {
+    toast(t("gen.selectTarget"), "err");
+    return;
+  }
+  // Режим new: сценария ещё нет — сначала сохраняем его, иначе правила ушли бы
+  // в базовый сценарий цели, а не в создаваемый.
+  if (editor.id == null && !(await persistScenario())) return;
+  editor.saving = true;
+  renderFooter();
+  try {
+    // Правки полей шаблона сохраняются в сообщение (паритет с прежней вкладкой «Правила»).
+    await api(`/api/messages/${m.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ edited_json: JSON.stringify(ruleEditor.current) }),
+    });
+    const res = await api(
+      `/api/messages/${m.id}/generate-rules?all=${state.genAllFields}&scenario_id=${editor.id}&mode=${mode}`,
+      { method: "POST" },
+    );
+    if (res.created > 0) toast(t("gen.created", { n: res.created }));
+    else toast(t("gen.noChanges"), "info");
+    await resyncDraftFromServer();
+    loadScenariosView(); // список: rules_count сценария изменился
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    editor.saving = false;
+    renderFooter();
+  }
+}
+
+// Перечитать черновик с сервера после generate-rules: upsert удаляет прежние
+// set_path того же ключа / set_body того же направления и перенумеровывает
+// order_index — локальный черновик больше не соответствует БД.
+async function resyncDraftFromServer() {
+  if (editor.id == null) return;
+  const detail = await api(`/api/scenarios/${editor.id}`);
+  editor.rules = rulesFromDetail(detail);
+  editor.status = detail.status || editor.status;
+  editor.dirty = false;
+  renderRulesSection();
+}
+
+// ---------------------------------------------------------------------------
 // Сохранение whole-document (UX §5.7): POST (new) / PUT (edit),
 // порядок массива rules = order_index.
 // ---------------------------------------------------------------------------
+// «Сохранить» = сохранить и закрыть. persistScenario() — только сохранение
+// (модал остаётся открытым): нужно генерации из шаблона в режиме new.
 async function saveScenario() {
   if (!editor.open || editor.saving || confirmingClose) return;
+  if (!(await persistScenario())) return;
+  closeEditor();
+  toast(t("scen.saved"));
+  loadScenariosView(); // обновить список (UX §5.7)
+}
+
+// Валидация + POST/PUT; true = сценарий сохранён. После успеха editor.id
+// известен и в режиме new (POST возвращает ScenarioDetail), dirty снят.
+// При ошибке модал открыт, черновик цел (UX §5.7).
+async function persistScenario() {
   // Клиентская предвалидация — инлайн, без тостов (UX §5.7).
   const nameInput = overlayEl.querySelector("[data-scen-name]");
   const nameErr = overlayEl.querySelector("[data-name-err]");
@@ -945,11 +1211,11 @@ async function saveScenario() {
   const name = editor.name.trim();
   if (!name) {
     if (nameInput && nameErr) showInlineError(nameInput, nameErr, t("scen.nameRequired"));
-    return;
+    return false;
   }
   if (!editor.socket) {
     if (targetSel && targetErr) showInlineError(targetSel, targetErr, t("scen.targetRequired"));
-    return;
+    return false;
   }
   editor.saving = true;
   renderFooter(); // кнопка disabled + scen.saving на время запроса
@@ -958,6 +1224,8 @@ async function saveScenario() {
     description: editor.description.trim(),
     socket: editor.socket,
     // Порядок массива = order_index; socket правила берётся из сценария.
+    // Диагностика (match_count/last_match_at) в payload НЕ передаётся: сервер
+    // переносит её сам по ключу идентичности правила (ADR-006).
     rules: editor.rules.map((r) => ({
       rule_type: r.rule_type,
       match_key: r.match_key,
@@ -969,16 +1237,14 @@ async function saveScenario() {
     })),
   };
   try {
-    if (editor.id == null) {
-      await api("/api/scenarios", { method: "POST", body: JSON.stringify(payload) });
-    } else {
-      await api(`/api/scenarios/${editor.id}`, { method: "PUT", body: JSON.stringify(payload) });
-    }
-    closeEditor();
-    toast(t("scen.saved"));
-    loadScenariosView(); // обновить список (UX §5.7)
+    const res = editor.id == null
+      ? await api("/api/scenarios", { method: "POST", body: JSON.stringify(payload) })
+      : await api(`/api/scenarios/${editor.id}`, { method: "PUT", body: JSON.stringify(payload) });
+    editor.id = res.id;
+    editor.originalName = name;
+    editor.dirty = false;
+    return true;
   } catch (e) {
-    editor.saving = false;
     if (e.status === 409 && nameInput && nameErr) {
       // Дубль имени: инлайн-ошибка под полем, модал открыт, черновик цел.
       showInlineError(nameInput, nameErr, t("scen.nameDuplicate"));
@@ -986,7 +1252,11 @@ async function saveScenario() {
       // 422/401/500/сеть: тост err, модал открыт, черновик сохранён.
       toast(e.message, "err");
     }
+    return false;
+  } finally {
+    editor.saving = false;
     renderFooter();
+    renderEditorHeader(); // заголовок edit-режима, тумблер разблокирован
   }
 }
 

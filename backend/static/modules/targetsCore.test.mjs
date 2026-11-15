@@ -20,7 +20,8 @@
  * `targets.section.moveErrGone` / `moveErrNoSection`: отказ ПЕРЕМЕЩЕНИЯ цели
  * не покрывался ни одним из 75, а `02 §6.4` предлагал `toast(e.message)`, что
  * показало бы сырой серверный `detail` (api() бросает `new Error(detail)`) и
- * нарушило бы AC-4/NFR-3. Нормативное число — 77 × 2 (PY-п.28).
+ * нарушило бы AC-4/NFR-3. Нормативное число — 74 × 2 (PY-п.28): консолидация
+ * подмены (миграция 003, R-Q3) убрала три ключа блокировки 409.
  */
 
 import test from "node:test";
@@ -41,6 +42,7 @@ import {
   movedOrder,
   groupTargetsBySection,
   diffDraft,
+  countScenariosOf,
 } from "./targetsCore.js";
 
 // --------------------------------------------------------------------------
@@ -793,4 +795,46 @@ test("diffDraft and movedOrder", () => {
   assert.deepEqual(order, [10, 11, 12]);
   assert.deepEqual(moved, [11, 10, 12]);
   assert.notEqual(moved, order);
+});
+
+// ==========================================================================
+// R-Q3 / R-Q4 — countScenariosOf: колонка «Сценариев» и confirm удаления
+// ==========================================================================
+test("countScenariosOf counts scenarios of the given targets", () => {
+  const scenarios = [
+    { id: 1, socket: "ws/a", status: "active" },
+    { id: 2, socket: "ws/a", status: "inactive" },
+    { id: 3, socket: "ws/b", status: "inactive" },
+    { id: 4, socket: "ws/other", status: "active" },
+  ];
+
+  // Статус НЕ фильтруется: каскад удаляет и активные, и неактивные (R-Q3).
+  assert.equal(countScenariosOf(scenarios, ["ws/a"]), 2);
+  assert.equal(countScenariosOf(scenarios, ["ws/b"]), 1);
+  // Массовое удаление: сумма по всем выбранным целям, чужие не считаются.
+  assert.equal(countScenariosOf(scenarios, ["ws/a", "ws/b"]), 3);
+  assert.equal(countScenariosOf(scenarios, ["ws/absent"]), 0);
+
+  // Пустой список целей → 0 даже при непустом списке сценариев.
+  assert.equal(countScenariosOf(scenarios, []), 0);
+  assert.equal(countScenariosOf(scenarios, null), 0);
+  assert.equal(countScenariosOf(scenarios, undefined), 0);
+
+  // Iterable (Set из state.targetSelection) принимается наравне с массивом.
+  assert.equal(countScenariosOf(scenarios, new Set(["ws/a", "ws/b"])), 3);
+  // Дубликаты целей не удваивают счёт.
+  assert.equal(countScenariosOf(scenarios, ["ws/a", "ws/a"]), 2);
+
+  // Неполные/некорректные входы не бросают (сбой не блокирует UI).
+  assert.equal(countScenariosOf(null, ["ws/a"]), 0);
+  assert.equal(countScenariosOf(undefined, ["ws/a"]), 0);
+  assert.equal(countScenariosOf("not-an-array", ["ws/a"]), 0);
+  assert.equal(countScenariosOf([null, undefined, {}, { socket: "ws/a" }], ["ws/a"]), 1);
+
+  // Входы не мутируются.
+  const sockets = ["ws/a", "ws/b"];
+  const snapshot = JSON.stringify(scenarios);
+  countScenariosOf(scenarios, sockets);
+  assert.equal(JSON.stringify(scenarios), snapshot);
+  assert.deepEqual(sockets, ["ws/a", "ws/b"]);
 });
