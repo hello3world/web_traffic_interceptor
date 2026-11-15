@@ -180,7 +180,8 @@ def _as_bases(rules: list[dict]):
     scenarios = []
     base_rules = []
     for scenario_id, (socket, socket_rules) in enumerate(by_socket.items(), start=1):
-        scenarios.append({"id": scenario_id, "socket": socket, "is_base": True})
+        scenarios.append(
+            {"id": scenario_id, "socket": socket, "is_base": True})
         for order_index, r in enumerate(socket_rules):
             row = {k: v for k, v in r.items() if k != "socket"}
             row.update(scenario_id=scenario_id, order_index=order_index)
@@ -222,8 +223,10 @@ def _assert_equivalent(legacy_rules, settings, user_scenarios=(), user_rules=())
 class TestEquivalenceUnit:
     async def test_all_rule_types_directions_and_casts(self):
         rules = [
-            _rule(rule_type="set_key", match_key="a", new_value="1", value_type="number"),
-            _rule(rule_type="set_key", match_key="flag", new_value="true", value_type="boolean"),
+            _rule(rule_type="set_key", match_key="a",
+                  new_value="1", value_type="number"),
+            _rule(rule_type="set_key", match_key="flag",
+                  new_value="true", value_type="boolean"),
             _rule(
                 rule_type="set_key",
                 match_key="cfg",
@@ -231,7 +234,8 @@ class TestEquivalenceUnit:
                 value_type="json",
                 direction="request",
             ),
-            _rule(rule_type="set_path", match_key="items[0].name", new_value="x"),
+            _rule(rule_type="set_path",
+                  match_key="items[0].name", new_value="x"),
             _rule(
                 rule_type="replace_value",
                 match_key=None,
@@ -247,7 +251,8 @@ class TestEquivalenceUnit:
                 direction="both",
             ),
             # Некорректный JSON: кастинг возвращает сырую строку (паритет).
-            _rule(rule_type="set_body", match_key=None, new_value="{bad", value_type="json"),
+            _rule(rule_type="set_body", match_key=None,
+                  new_value="{bad", value_type="json"),
         ]
         _assert_equivalent(rules, _settings("WS1"))
 
@@ -256,8 +261,10 @@ class TestEquivalenceUnit:
         rules = [
             _rule(match_key="k", new_value="first"),
             _rule(match_key="k", new_value="second"),
-            _rule(rule_type="set_body", new_value='{"v": 1}', value_type="json"),
-            _rule(rule_type="set_body", new_value='{"v": 2}', value_type="json"),
+            _rule(rule_type="set_body",
+                  new_value='{"v": 1}', value_type="json"),
+            _rule(rule_type="set_body",
+                  new_value='{"v": 2}', value_type="json"),
         ]
         _assert_equivalent(rules, _settings("WS1"))
 
@@ -284,8 +291,10 @@ class TestEquivalenceUnit:
         )
         rules = [
             _rule("WS1", new_value="one"),
-            _rule("WS2", match_key="other", new_value="two", direction="request"),
-            _rule("API", rule_type="set_path", match_key="p.q", new_value="3", value_type="number"),
+            _rule("WS2", match_key="other",
+                  new_value="two", direction="request"),
+            _rule("API", rule_type="set_path", match_key="p.q",
+                  new_value="3", value_type="number"),
         ]
         _assert_equivalent(rules, settings)
 
@@ -296,7 +305,8 @@ class TestEquivalenceUnit:
         """Базовый сценарий = легаси-подмена; пользовательские — поверх неё."""
         legacy_rules = [
             _rule(match_key="status", new_value="base"),
-            _rule(rule_type="set_path", match_key="x.y", new_value="1", value_type="number"),
+            _rule(rule_type="set_path", match_key="x.y",
+                  new_value="1", value_type="number"),
         ]
         user_scenarios = [
             {"id": 2, "socket": "WS1"},
@@ -315,11 +325,13 @@ class TestEquivalenceUnit:
                 "enabled": True,
             },
         ]
-        _assert_equivalent(legacy_rules, _settings("WS1"), user_scenarios, user_rules)
+        _assert_equivalent(legacy_rules, _settings(
+            "WS1"), user_scenarios, user_rules)
 
     async def test_user_scenario_conflict_smaller_id_wins(self):
         legacy_rules = [_rule(match_key="k", new_value="base")]
-        user_scenarios = [{"id": 5, "socket": "WS1"}, {"id": 9, "socket": "WS1"}]
+        user_scenarios = [{"id": 5, "socket": "WS1"},
+                          {"id": 9, "socket": "WS1"}]
         user_rules = [
             {
                 "scenario_id": sid,
@@ -334,7 +346,8 @@ class TestEquivalenceUnit:
             }
             for sid in (5, 9)
         ]
-        _assert_equivalent(legacy_rules, _settings("WS1"), user_scenarios, user_rules)
+        _assert_equivalent(legacy_rules, _settings(
+            "WS1"), user_scenarios, user_rules)
 
 
 # --------------------------------------------------------------------------
@@ -374,7 +387,8 @@ class TestOrphanDelta:
         assert phantom["response"]["set_keys"] == {"status": "gone"}
 
         bases, base_rules = _as_bases(real)
-        actual = apply_scenario_overrides(build_internal_rules(settings), bases, base_rules)
+        actual = apply_scenario_overrides(
+            build_internal_rules(settings), bases, base_rules)
 
         assert set(actual) == {"WS1", "WS2"}
         for socket in ("WS1", "WS2"):
@@ -384,7 +398,8 @@ class TestOrphanDelta:
         """ARCH-010: сценарий без цели — программная ошибка, а не catch-all бакет."""
         grouped = build_internal_rules(_settings("WS1"))
         with pytest.raises(KeyError):
-            apply_scenario_overrides(grouped, [{"id": 1, "socket": "GHOST", "is_base": True}], [])
+            apply_scenario_overrides(
+                grouped, [{"id": 1, "socket": "GHOST", "is_base": True}], [])
 
 
 # --------------------------------------------------------------------------
@@ -395,13 +410,15 @@ class TestEquivalenceIntegration:
         """GET /api/internal/rules побайтово равен легаси-эталону (база+юзер)."""
         resp = await client.post(
             "/api/settings",
-            json={"socket": "WS1", "url_match": "/ws1", "enabled": True, "kind": "ws"},
+            json={"socket": "WS1", "url_match": "/ws1",
+                  "enabled": True, "kind": "ws"},
         )
         assert resp.status_code == 200, resp.text
 
         base_rules = [
             _rule(match_key="status", new_value="base"),
-            _rule(rule_type="set_path", match_key="a.b", new_value="42", value_type="number"),
+            _rule(rule_type="set_path", match_key="a.b",
+                  new_value="42", value_type="number"),
             _rule(
                 rule_type="set_body",
                 match_key=None,
@@ -418,7 +435,8 @@ class TestEquivalenceIntegration:
             ScenarioIn(
                 name="Базовые правила · WS1",
                 socket="WS1",
-                rules=[{k: v for k, v in r.items() if k != "socket"} for r in base_rules],
+                rules=[{k: v for k, v in r.items() if k != "socket"}
+                       for r in base_rules],
             ),
         )
 
@@ -467,7 +485,8 @@ class TestEquivalenceIntegration:
         """Цель без сценариев: payload = пустые бакеты, побайтово как легаси."""
         resp = await client.post(
             "/api/settings",
-            json={"socket": "WS1", "url_match": "/ws1", "enabled": True, "kind": "ws"},
+            json={"socket": "WS1", "url_match": "/ws1",
+                  "enabled": True, "kind": "ws"},
         )
         assert resp.status_code == 200, resp.text
         resp = await client.get("/api/internal/rules")

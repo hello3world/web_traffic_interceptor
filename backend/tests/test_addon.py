@@ -12,7 +12,8 @@ from unittest.mock import patch
 import pytest
 
 # Добавляем mitmproxy/ в sys.path для импорта аддона.
-_mitm_dir = str(pathlib.Path(__file__).resolve().parent.parent.parent / "mitmproxy")
+_mitm_dir = str(pathlib.Path(
+    __file__).resolve().parent.parent.parent / "mitmproxy")
 if _mitm_dir not in sys.path:
     sys.path.insert(0, _mitm_dir)
 
@@ -35,10 +36,12 @@ class TestParsePath:
         assert addon._parse_path("items[0]") == ["items", 0]
 
     def test_nested_array(self):
-        assert addon._parse_path("chains[0].tempChip") == ["chains", 0, "tempChip"]
+        assert addon._parse_path("chains[0].tempChip") == [
+            "chains", 0, "tempChip"]
 
     def test_multiple_indices(self):
-        assert addon._parse_path("data[1].items[3].value") == ["data", 1, "items", 3, "value"]
+        assert addon._parse_path("data[1].items[3].value") == [
+            "data", 1, "items", 3, "value"]
 
     def test_deep_nested(self):
         assert addon._parse_path("a.b.c.d") == ["a", "b", "c", "d"]
@@ -78,7 +81,8 @@ class TestSetByPath:
 
     def test_set_deep_nested(self):
         data = {"chains": [{"tempChip": 36.5}]}
-        assert addon._set_by_path(data, ["chains", 0, "tempChip"], 42.0) is True
+        assert addon._set_by_path(
+            data, ["chains", 0, "tempChip"], 42.0) is True
         assert data["chains"][0]["tempChip"] == 42.0
 
     def test_missing_key_returns_false(self):
@@ -287,7 +291,8 @@ class TestApplyDirection:
 
     def test_body_same_as_data(self):
         data = {"same": True}
-        dir_cfg = {"body": {"same": True}, "set_keys": {}, "replace_values": {}, "set_paths": {}}
+        dir_cfg = {"body": {"same": True}, "set_keys": {},
+                   "replace_values": {}, "set_paths": {}}
         changed, result, paths = addon.apply_direction(data, dir_cfg)
         assert changed is False
         assert paths == []
@@ -331,28 +336,32 @@ class TestDetectSocket:
         rules = {
             "mySocket": {"url_match": "ws://example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws", rules, kind="ws")
         assert result == "mySocket"
 
     def test_partial_match(self):
         rules = {
             "mySocket": {"url_match": "example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws?token=abc", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws?token=abc", rules, kind="ws")
         assert result == "mySocket"
 
     def test_no_match(self):
         rules = {
             "mySocket": {"url_match": "example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://other.com/ws", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://other.com/ws", rules, kind="ws")
         assert result is None
 
     def test_disabled_target_skipped(self):
         rules = {
             "mySocket": {"url_match": "example.com", "enabled": False, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws", rules, kind="ws")
         assert result is None
 
     def test_more_specific_wins(self):
@@ -361,7 +370,8 @@ class TestDetectSocket:
             "generic": {"url_match": "example.com", "enabled": True, "kind": "ws"},
             "specific": {"url_match": "example.com/ws/v2", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws/v2/data", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws/v2/data", rules, kind="ws")
         assert result == "specific"
 
     def test_kind_filter_ws_only(self):
@@ -369,7 +379,8 @@ class TestDetectSocket:
             "httpTarget": {"url_match": "example.com/api", "enabled": True, "kind": "http"},
             "wsTarget": {"url_match": "example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws/data", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws/data", rules, kind="ws")
         assert result == "wsTarget"
 
     def test_kind_filter_http_only(self):
@@ -377,7 +388,8 @@ class TestDetectSocket:
             "httpTarget": {"url_match": "example.com/api", "enabled": True, "kind": "http"},
             "wsTarget": {"url_match": "example.com/ws", "enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("http://example.com/api/data", rules, kind="http")
+        result = self.interceptor._detect_socket(
+            "http://example.com/api/data", rules, kind="http")
         assert result == "httpTarget"
 
     def test_http_method_filter(self):
@@ -415,14 +427,16 @@ class TestDetectSocket:
         assert result == "target"
 
     def test_empty_rules(self):
-        result = self.interceptor._detect_socket("ws://example.com/ws", {}, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws", {}, kind="ws")
         assert result is None
 
     def test_no_url_match_field(self):
         rules = {
             "target": {"enabled": True, "kind": "ws"},
         }
-        result = self.interceptor._detect_socket("ws://example.com/ws", rules, kind="ws")
+        result = self.interceptor._detect_socket(
+            "ws://example.com/ws", rules, kind="ws")
         assert result is None
 
 
@@ -593,7 +607,8 @@ def _merged(settings, rules=(), extra_scenarios=(), extra_rules=()):
         sid = 1000 + i
         scenarios.append({"id": sid, "socket": socket, "is_base": True})
         for order_index, r in enumerate(rs):
-            scenario_rules.append({**r, "scenario_id": sid, "order_index": order_index})
+            scenario_rules.append(
+                {**r, "scenario_id": sid, "order_index": order_index})
     return apply_scenario_overrides(grouped, scenarios, scenario_rules)
 
 

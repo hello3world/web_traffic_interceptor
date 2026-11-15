@@ -135,7 +135,8 @@ class TestMatchAttribution:
         """Обычный путь не инкрементит set_body."""
         await _target()
         scenario = await _scenario(
-            "A", [_rule(rule_type="set_body", match_key=None, new_value="{}", value_type="json")]
+            "A", [_rule(rule_type="set_body", match_key=None,
+                        new_value="{}", value_type="json")]
         )
 
         await _log(changed_paths=["x"])
@@ -213,7 +214,8 @@ class TestCounterPreservationOnPut:
 
         pool = await database.get_db()
         await crud.update_scenario(
-            pool, scenario["id"], ScenarioIn(name="A", socket="WS1", rules=[_rule(match_key="y")])
+            pool, scenario["id"], ScenarioIn(
+                name="A", socket="WS1", rules=[_rule(match_key="y")])
         )
 
         assert (await _counters(scenario["id"]))[0][1] == 0
@@ -229,7 +231,8 @@ class TestCounterPreservationOnPut:
 
         pool = await database.get_db()
         await crud.update_scenario(
-            pool, scenario["id"], ScenarioIn(name="A", socket="WS1", rules=[_rule(), _rule()])
+            pool, scenario["id"], ScenarioIn(
+                name="A", socket="WS1", rules=[_rule(), _rule()])
         )
 
         # SUM(5, 5) = 10 → первому по order_index, второй с нулём.
@@ -244,7 +247,8 @@ class TestCounterPreservationOnPut:
         await crud.update_scenario(
             pool,
             scenario["id"],
-            ScenarioIn(name="A", socket="WS1", rules=[_rule(match_key="x"), _rule(match_key="y")]),
+            ScenarioIn(name="A", socket="WS1", rules=[
+                       _rule(match_key="x"), _rule(match_key="y")]),
         )
 
         counters = await _counters(scenario["id"])
@@ -311,7 +315,8 @@ class TestEnsureBaseScenario:
 # UI-гард: редактор сценария рисует правила сразу при открытии
 # --------------------------------------------------------------------------
 SCENARIOS_JS = (
-    pathlib.Path(__file__).resolve().parent.parent / "static" / "modules" / "scenarios.js"
+    pathlib.Path(__file__).resolve().parent.parent /
+    "static" / "modules" / "scenarios.js"
 )
 
 

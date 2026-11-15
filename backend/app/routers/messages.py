@@ -63,7 +63,8 @@ async def api_generate_rules(
     scenario_id не задан → базовый сценарий цели сообщения.
     """
     if mode not in ("path", "body"):
-        raise HTTPException(status_code=400, detail="неизвестный режим генерации")
+        raise HTTPException(
+            status_code=400, detail="неизвестный режим генерации")
     db = await database.get_db()
     msg = await crud.get_message(db, message_id)
     if msg is None:
@@ -73,15 +74,18 @@ async def api_generate_rules(
         if scenario is None:
             raise HTTPException(status_code=404, detail="scenario not found")
         if msg.get("socket") and scenario["socket"] != msg["socket"]:
-            raise HTTPException(status_code=400, detail="сценарий принадлежит другой цели")
+            raise HTTPException(
+                status_code=400, detail="сценарий принадлежит другой цели")
     try:
         created = await crud.generate_path_rules(
             db, msg, all_fields=all, scenario_id=scenario_id, mode=mode
         )
     except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="некорректный JSON в сообщении") from None
+        raise HTTPException(
+            status_code=400, detail="некорректный JSON в сообщении") from None
     except crud.ScenarioTargetMissingError as exc:
-        raise HTTPException(status_code=422, detail="target not found") from exc
+        raise HTTPException(
+            status_code=422, detail="target not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"created": len(created), "rules": created}

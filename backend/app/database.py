@@ -19,7 +19,8 @@ import asyncpg
 
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
 MAX_LOGS = int(os.environ.get("MAX_LOGS", "50000"))
 
 # Персистентный пул подключений. Создаётся в init_db(), закрывается в close_db().
@@ -352,7 +353,8 @@ async def _enforce_log_retention(conn: asyncpg.Connection) -> None:
             MAX_LOGS,
         )
         removed = count - MAX_LOGS
-        logger.info("Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
+        logger.info(
+            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
 
 
 async def init_db() -> None:
@@ -379,4 +381,5 @@ async def init_db() -> None:
         await pool.close()
         raise
     _pool = pool
-    logger.info("Database initialized (PostgreSQL): %s", DATABASE_URL.split("@")[-1])
+    logger.info("Database initialized (PostgreSQL): %s",
+                DATABASE_URL.split("@")[-1])

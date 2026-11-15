@@ -40,7 +40,8 @@ async def api_create_setting(s: SettingCreate):
     try:
         return await crud.create_setting(db, s)
     except crud.SectionNotFoundError as exc:
-        raise HTTPException(status_code=422, detail="section not found") from exc
+        raise HTTPException(
+            status_code=422, detail="section not found") from exc
 
 
 # Конвертер :path — обязателен: socket (имя цели) может содержать слэши
@@ -53,7 +54,8 @@ async def api_update_setting(socket: str, patch: SettingUpdate):
     try:
         updated = await crud.update_setting(db, socket, patch)
     except crud.SectionNotFoundError as exc:
-        raise HTTPException(status_code=422, detail="section not found") from exc
+        raise HTTPException(
+            status_code=422, detail="section not found") from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="socket not found")
     return updated
