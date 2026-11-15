@@ -189,6 +189,29 @@ const I18N = {
     "scen.saveToActivate": "Сначала сохраните изменения",
     "scen.closeTitle": "Закрыть",
 
+    // --- Секции сценариев (2.2.0): группировка по аналогии с секциями целей.
+    // Общие ключи (создание/переименование/порядок/ошибки имени) переиспользуются
+    // из targets.section.*; здесь только тексты, специфичные для сценариев. ---
+    "scen.section.addTitle": "Добавить секцию для группировки сценариев",
+    "scen.section.count": "сценариев: {n}",
+    "scen.section.collapseTitle": "Свернуть секцию",
+    "scen.section.expandTitle": "Развернуть секцию",
+    "scen.section.empty": "В секции пока нет сценариев. Перетащите сюда карточку сценария или выберите секцию в редакторе сценария.",
+    "scen.section.noneEmpty": "Все сценарии распределены по секциям.",
+    "scen.section.dragHandleTitle": "Перетащить сценарий «{name}» в другую секцию",
+    "scen.section.dragKbdHint": "Перемещение с клавиатуры: откройте редактор сценария (Enter на ручке) и выберите секцию в поле «Секция».",
+    "scen.section.dropHint": "Отпустите, чтобы переместить сценарий в секцию «{name}»",
+    "scen.section.dropHintNone": "Отпустите, чтобы убрать сценарий из секции",
+    "scen.section.moved": "Сценарий «{name}» перемещён в секцию «{section}»",
+    "scen.section.unmoved": "Сценарий «{name}» убран из секции",
+    "scen.section.moveErrGone": "Не удалось переместить: сценарий «{name}» больше не существует",
+    "scen.section.moveErrNoSection": "Не удалось переместить: секция больше не существует. Выберите другую",
+    "scen.section.deleteConfirm": "Удалить секцию «{name}»? Сценарии ({count}) останутся в списке и перейдут в «Без секции». Сами сценарии и их правила удалены НЕ будут.",
+    "scen.section.deleteConfirmEmpty": "Удалить секцию «{name}»? В ней нет сценариев.",
+    "scen.section.deletedReleased": "Секция «{name}» удалена. Сценарии ({count}) перемещены в «Без секции».",
+    "scen.section.deletedEmpty": "Секция «{name}» удалена.",
+    "scen.section.selectTitle": "Секция сценария {name}",
+
     "form.type": "Тип",
     "form.setKeyOpt": "set_key (по ключу)",
     "form.replaceOpt": "replace (по значению)",
@@ -374,6 +397,14 @@ const I18N = {
     "targets.sort.byStatus": "Сортировать по статусу подмены (запущена / остановлена)",
     "targets.sort.a11yName": "{col} — {action}",
     "targets.draftHint": "Несохранённые изменения — нажмите «Сохранить»",
+    "targets.renameTitle": "Переименовать цель",
+    "targets.rename.saveTitle": "Сохранить название",
+    "targets.rename.cancelTitle": "Отменить переименование",
+    "targets.rename.renamed": "Цель переименована в «{name}»",
+    "targets.rename.errEmptyName": "Введите название цели",
+    "targets.rename.errDuplicate": "Цель «{name}» уже существует",
+    "targets.rename.errGone": "Цель больше не существует — список обновлён",
+    "targets.rename.inputAria": "Новое название цели «{socket}»",
   },
 
   en: {
@@ -564,6 +595,29 @@ const I18N = {
     "scen.saveToActivate": "Save your changes first",
     "scen.closeTitle": "Close",
 
+    // --- Scenario sections (2.2.0): grouping mirroring target sections.
+    // Shared keys (create/rename/order/name errors) are reused from
+    // targets.section.*; only scenario-specific texts live here. ---
+    "scen.section.addTitle": "Add a section to group scenarios",
+    "scen.section.count": "scenarios: {n}",
+    "scen.section.collapseTitle": "Collapse section",
+    "scen.section.expandTitle": "Expand section",
+    "scen.section.empty": "This section has no scenarios yet. Drag a scenario card here or pick the section in the scenario editor.",
+    "scen.section.noneEmpty": "All scenarios are assigned to sections.",
+    "scen.section.dragHandleTitle": "Drag scenario \"{name}\" to another section",
+    "scen.section.dragKbdHint": "Keyboard alternative: open the scenario editor (Enter on the handle) and choose the section in the \"Section\" field.",
+    "scen.section.dropHint": "Release to move the scenario into section \"{name}\"",
+    "scen.section.dropHintNone": "Release to remove the scenario from its section",
+    "scen.section.moved": "Scenario \"{name}\" moved to section \"{section}\"",
+    "scen.section.unmoved": "Scenario \"{name}\" removed from its section",
+    "scen.section.moveErrGone": "Move failed: scenario \"{name}\" no longer exists",
+    "scen.section.moveErrNoSection": "Move failed: the section no longer exists. Please choose another one",
+    "scen.section.deleteConfirm": "Delete section \"{name}\"? Its scenarios ({count}) will stay in the list and move to \"No section\". The scenarios and their rules will NOT be deleted.",
+    "scen.section.deleteConfirmEmpty": "Delete section \"{name}\"? It has no scenarios.",
+    "scen.section.deletedReleased": "Section \"{name}\" deleted. Scenarios ({count}) moved to \"No section\".",
+    "scen.section.deletedEmpty": "Section \"{name}\" deleted.",
+    "scen.section.selectTitle": "Section of scenario {name}",
+
     "form.type": "Type",
     "form.setKeyOpt": "set_key (by key)",
     "form.replaceOpt": "replace (by value)",
@@ -748,6 +802,14 @@ const I18N = {
     "targets.sort.byStatus": "Sort by substitution status (enabled / disabled)",
     "targets.sort.a11yName": "{col} — {action}",
     "targets.draftHint": "Unsaved changes — press \"Save\"",
+    "targets.renameTitle": "Rename target",
+    "targets.rename.saveTitle": "Save name",
+    "targets.rename.cancelTitle": "Cancel renaming",
+    "targets.rename.renamed": "Target renamed to \"{name}\"",
+    "targets.rename.errEmptyName": "Enter a target name",
+    "targets.rename.errDuplicate": "Target \"{name}\" already exists",
+    "targets.rename.errGone": "Target no longer exists — list refreshed",
+    "targets.rename.inputAria": "New name for target \"{socket}\"",
   },
 };
 

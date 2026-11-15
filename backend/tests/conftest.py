@@ -45,18 +45,21 @@ MAINTENANCE_DB = "postgres"
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Порядок очистки таблиц с учётом FK: дети раньше родителей (арх. §14.2):
-# scenario_rules → scenarios → logs → settings → sections → messages.
+# scenario_rules → scenarios → logs → settings → sections → scenario_sections
+# → messages.
 # Таблица rules удалена миграцией 003; rules_orphaned_003 здесь нет намеренно:
 # архив может отсутствовать (свежая БД) и не должен влиять на очистку.
 # ``sections`` стоит ПОСЛЕ ``settings``: settings.section_id ссылается на
 # sections.id, значит settings — дочь, а sections — родитель; иначе DELETE
-# упадёт на FK (PY-п.30).
+# упадёт на FK (PY-п.30). ``scenario_sections`` стоит ПОСЛЕ ``scenarios``:
+# scenarios.section_id ссылается на scenario_sections.id (миграция 005).
 CLEANUP_TABLES = (
     "scenario_rules",
     "scenarios",
     "logs",
     "settings",
     "sections",
+    "scenario_sections",
     "messages",
 )
 

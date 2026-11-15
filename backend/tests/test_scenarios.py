@@ -126,8 +126,7 @@ class TestScenarioModels:
         with pytest.raises(ValidationError):
             ScenarioRuleIn(rule_type="bad", new_value="1")
         with pytest.raises(ValidationError):
-            ScenarioRuleIn(rule_type="set_key",
-                           new_value="1", value_type="bad")
+            ScenarioRuleIn(rule_type="set_key", new_value="1", value_type="bad")
         with pytest.raises(ValidationError):
             ScenarioRuleIn(rule_type="set_key", new_value="1", direction="bad")
 
@@ -153,8 +152,7 @@ class TestCreateScenario:
                         new_value="offline",
                         direction="response",
                     ),
-                    _rule(match_key="hashrate",
-                          new_value="0", value_type="number"),
+                    _rule(match_key="hashrate", new_value="0", value_type="number"),
                 ],
             ),
         )
@@ -263,8 +261,7 @@ class TestListScenarios:
         pool = await _pool()
         await crud.create_scenario(
             pool,
-            ScenarioIn(name="A", socket="WS1", rules=[
-                       _rule(), _rule(match_key="x")]),
+            ScenarioIn(name="A", socket="WS1", rules=[_rule(), _rule(match_key="x")]),
         )
         await crud.create_scenario(pool, ScenarioIn(name="B", socket="WS2", rules=[]))
         items = await crud.list_scenarios(pool)
@@ -283,8 +280,7 @@ class TestUpdateScenario:
         pool = await _pool()
         created = await crud.create_scenario(
             pool,
-            ScenarioIn(name="S1", description="d1", socket="WS1",
-                       rules=[_rule(match_key="old")]),
+            ScenarioIn(name="S1", description="d1", socket="WS1", rules=[_rule(match_key="old")]),
         )
         await crud.set_scenario_status(pool, created["id"], "active")
         updated = await crud.update_scenario(
@@ -367,8 +363,7 @@ class TestDeleteScenario:
         pool = await _pool()
         created = await crud.create_scenario(
             pool,
-            ScenarioIn(name="S", socket="WS1", rules=[
-                       _rule(), _rule(match_key="x")]),
+            ScenarioIn(name="S", socket="WS1", rules=[_rule(), _rule(match_key="x")]),
         )
         assert await crud.delete_scenario(pool, created["id"]) is True
         conn = await database.get_db()
@@ -468,8 +463,7 @@ class TestListActiveScenariosWithRules:
             ScenarioIn(
                 name="Active",
                 socket="WS1",
-                rules=[_rule(match_key="on"), _rule(
-                    match_key="off", enabled=False)],
+                rules=[_rule(match_key="on"), _rule(match_key="off", enabled=False)],
             ),
         )
         await crud.set_scenario_status(pool, active["id"], "active")
@@ -572,6 +566,8 @@ class TestScenariosListAPI:
         assert [x["name"] for x in items] == ["A", "B"]  # ORDER BY id
         assert [x["rules_count"] for x in items] == [2, 0]  # агрегат COUNT
         # Форма — ScenarioListItem: правила в список не включаются.
+        # ОБНОВЛЕНО при группировке сценариев (миграция 005): добавлен
+        # section_id — список обязан отдавать привязку к секции сценариев.
         for x in items:
             assert "rules" not in x
             assert set(x) == {
@@ -581,6 +577,7 @@ class TestScenariosListAPI:
                 "socket",
                 "status",
                 "is_base",
+                "section_id",
                 "rules_count",
                 "created_at",
                 "updated_at",
@@ -612,8 +609,7 @@ class TestScenarioCreateAPI:
                         new_value="offline",
                         direction="response",
                     ),
-                    _rule(match_key="hashrate",
-                          new_value="0", value_type="number"),
+                    _rule(match_key="hashrate", new_value="0", value_type="number"),
                 ],
             },
         )
@@ -625,8 +621,7 @@ class TestScenarioCreateAPI:
         assert data["status"] == "inactive"
         # ScenarioDetail: правила с id и order_index по позиции массива.
         assert [r["order_index"] for r in data["rules"]] == [0, 1]
-        assert [r["rule_type"]
-                for r in data["rules"]] == ["set_path", "set_key"]
+        assert [r["rule_type"] for r in data["rules"]] == ["set_path", "set_key"]
         assert all(isinstance(r["id"], int) for r in data["rules"])
         # Сохранённые правила видны в GET деталей.
         detail = (await client.get(f"/api/scenarios/{data['id']}")).json()
@@ -681,8 +676,7 @@ class TestScenarioValidationAPI:
         await _create_target_api(client)
         resp = await client.post(
             "/api/scenarios",
-            json={"name": "X", "socket": "WS1",
-                  "rules": [_rule(**{field: value})]},
+            json={"name": "X", "socket": "WS1", "rules": [_rule(**{field: value})]},
         )
         assert resp.status_code == 422
 
@@ -878,8 +872,7 @@ class TestScenarioOpenAPI:
         spec = app.openapi()
         paths = spec["paths"]
         assert {"get", "post"} <= set(paths["/api/scenarios"])
-        assert {"get", "put", "delete"} <= set(
-            paths["/api/scenarios/{scenario_id}"])
+        assert {"get", "put", "delete"} <= set(paths["/api/scenarios/{scenario_id}"])
         assert "post" in paths["/api/scenarios/{scenario_id}/activate"]
         assert "post" in paths["/api/scenarios/{scenario_id}/deactivate"]
         # Схемы запросов/ответов задокументированы (whole-document, ADR-006).
@@ -974,8 +967,7 @@ class TestApplyScenarioOverrides:
             _sr(order_index=1, new_value="second", direction="response"),
             _sr(order_index=0, new_value="first", direction="response"),
         ]
-        result = apply_scenario_overrides(
-            grouped, [{"id": 1, "socket": "WS1"}], rules)
+        result = apply_scenario_overrides(grouped, [{"id": 1, "socket": "WS1"}], rules)
         assert result["WS1"]["response"]["set_keys"]["status"] == "second"
 
     def test_disabled_rules_ignored(self):
@@ -984,11 +976,9 @@ class TestApplyScenarioOverrides:
         rules = [
             _sr(new_value="on", direction="response"),
             # Выключенное правило с большим order_index не должно перезаписать.
-            _sr(order_index=1, new_value="off",
-                direction="response", enabled=False),
+            _sr(order_index=1, new_value="off", direction="response", enabled=False),
         ]
-        result = apply_scenario_overrides(
-            grouped, [{"id": 1, "socket": "WS1"}], rules)
+        result = apply_scenario_overrides(grouped, [{"id": 1, "socket": "WS1"}], rules)
         assert result["WS1"]["response"]["set_keys"]["status"] == "on"
 
     def test_scenario_without_enabled_rules_does_not_affect_payload(self):
@@ -1006,10 +996,8 @@ class TestApplyScenarioOverrides:
         """AC6: кастинг value_type выполняется при мёрже (паритет со standalone)."""
         grouped = build_internal_rules(_ws_settings("WS1"))
         rules = [
-            _sr(match_key="count", new_value="42",
-                value_type="number", direction="response"),
-            _sr(match_key="flag", new_value="true",
-                value_type="boolean", direction="response"),
+            _sr(match_key="count", new_value="42", value_type="number", direction="response"),
+            _sr(match_key="flag", new_value="true", value_type="boolean", direction="response"),
             _sr(
                 match_key="cfg",
                 new_value='{"a": 1}',
@@ -1017,8 +1005,7 @@ class TestApplyScenarioOverrides:
                 direction="response",
             ),
         ]
-        result = apply_scenario_overrides(
-            grouped, [{"id": 1, "socket": "WS1"}], rules)
+        result = apply_scenario_overrides(grouped, [{"id": 1, "socket": "WS1"}], rules)
         slot = result["WS1"]["response"]["set_keys"]
         assert slot["count"] == 42 and isinstance(slot["count"], int)
         assert slot["flag"] is True
@@ -1032,12 +1019,9 @@ class TestApplyScenarioOverrides:
             _sr(match_key="resp", direction="response"),
             _sr(match_key="shared", direction="both"),
         ]
-        result = apply_scenario_overrides(
-            grouped, [{"id": 1, "socket": "WS1"}], rules)
-        assert result["WS1"]["request"]["set_keys"] == {
-            "req": "offline", "shared": "offline"}
-        assert result["WS1"]["response"]["set_keys"] == {
-            "resp": "offline", "shared": "offline"}
+        result = apply_scenario_overrides(grouped, [{"id": 1, "socket": "WS1"}], rules)
+        assert result["WS1"]["request"]["set_keys"] == {"req": "offline", "shared": "offline"}
+        assert result["WS1"]["response"]["set_keys"] == {"resp": "offline", "shared": "offline"}
 
     def test_missing_required_fields_skipped(self):
         """Пропуск правил с пустыми обязательными полями — как в build_internal_rules."""
@@ -1045,11 +1029,9 @@ class TestApplyScenarioOverrides:
         rules = [
             _sr(rule_type="set_key", match_key=None, direction="response"),
             _sr(rule_type="set_path", match_key="", direction="response"),
-            _sr(rule_type="replace_value", match_key=None,
-                match_value=None, direction="response"),
+            _sr(rule_type="replace_value", match_key=None, match_value=None, direction="response"),
         ]
-        result = apply_scenario_overrides(
-            grouped, [{"id": 1, "socket": "WS1"}], rules)
+        result = apply_scenario_overrides(grouped, [{"id": 1, "socket": "WS1"}], rules)
         assert result["WS1"]["response"] == {
             "set_keys": {},
             "replace_values": {},
@@ -1061,8 +1043,7 @@ class TestApplyScenarioOverrides:
         """ARCH-010: без защитного setdefault отсутствующий сокет — KeyError."""
         grouped = build_internal_rules(_ws_settings("WS1"))
         with pytest.raises(KeyError):
-            apply_scenario_overrides(
-                grouped, [{"id": 1, "socket": "GHOST"}], [_sr()])
+            apply_scenario_overrides(grouped, [{"id": 1, "socket": "GHOST"}], [_sr()])
 
 
 class TestInternalRulesScenarioDelivery:

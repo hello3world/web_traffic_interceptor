@@ -11,11 +11,26 @@ import {
   ruleEditor, renderFieldsInto, flatten,
 } from "./utils.js";
 import { loadTargets } from "./targets.js";
-import { ruleForm } from "./ruleForm.js";
+import { ruleForm, readRuleFormFields, ruleFormDraftError } from "./ruleForm.js";
 import {
   normalizeDraftRule, mergeDraftEdit, draftOverriddenRules, isDraftOverridden,
-  hasTrafficForSocket, ruleBadgeState, templateMessageOptions,
+  hasTrafficForSocket, ruleBadgeState, templateMessageOptions, ruleFormDraft,
 } from "./rulesCore.js";
+import { loadScenarioSections } from "./scenarioSectionsApi.js";
+import {
+  initScenarioSections, renderScenarioGroups, scenarioDragHandleHtml,
+  appendScenarioKbdHint, deferScenarioRerenderIfDragging, exitScenarioSectionRenameMode,
+} from "./scenarioSections.js";
+
+// DI (паттерн targetsRename.js): scenarioSections.js НЕ импортирует этот модуль,
+// функции представления инжектируются здесь на уровне модуля (hoisted). Ребро
+// графа ровно одно: scenarios.js → scenarioSections.js (2.2.0, секции сценариев).
+initScenarioSections({
+  loadScenariosView,
+  rerenderScenariosList: renderScenariosList,
+  renderScenarioCard: scenarioRow,
+  openScenarioEditor,
+});
 
 // Переходные бейджи «применяется…» после активации (UX §6.1.2): id → таймер.
 const applyingTimers = new Map();
@@ -84,9 +99,14 @@ function scenarioRow(s) {
   const pendingTarget = pendingToggles.get(s.id); // undefined | "active" | "inactive"
   // Активная строка выделена рамкой (UX §4.4); порядок строк не меняется.
   const row = el("div", `bg-panel2 border ${active ? "border-emerald-500/40" : "border-edge"} rounded-md px-3 py-2 cursor-pointer hover:border-slate-500 transition-colors`);
+  row.dataset.scenId = String(s.id); // якорь DnD и возврата фокуса (2.2.0)
 
   // --- Строка 1: статус-бейдж, имя, бейдж цели + WS/HTTP, счётчик правил ---
   const line1 = el("div", "flex flex-wrap items-center gap-2");
+  // Ручка ⠿ — только при наличии секций: плоский список остаётся прежним.
+  if (state.scenarioSections.length > 0) {
+    line1.insertAdjacentHTML("beforeend", scenarioDragHandleHtml(s));
+  }
   line1.appendChild(statusBadge(s));
   const name = el("span", "text-sm font-medium text-white");
   name.textContent = s.name; // безопасный рендер пользовательского текста (арх. §11)
@@ -154,7 +174,7 @@ function scenarioRow(s) {
 
   // Клик по телу строки (вне контролов) → редактор (паттерн ruleRow, UX §4.4).
   row.addEventListener("click", (e) => {
-    if (e.target.closest("input,button,select,label,a")) return;
+    if (e.target.closest("input,button,select,label,a,[data-scen-drag-handle]")) return;
     openScenarioEditor(s.id);
   });
   return row;
@@ -233,6 +253,8 @@ function renderBanner(activeCount) {
 export function renderScenariosList() {
   const panel = $("#scenariosPanel");
   if (!panel) return;
+  // R6: перерисовка во время drag запрещена — флаг исполнится в dragend.
+  if (deferScenarioRerenderIfDragging()) return;
   // Фильтр по цели (R-Q4): «→ Сценарии» из таблицы целей ставит
   // state.scenFilterSocket; пустое значение — все сценарии.
   const filter = state.scenFilterSocket || "";
@@ -266,12 +288,17 @@ export function renderScenariosList() {
       empty.appendChild(cta);
     }
     card.appendChild(empty);
+  } else if (state.scenarioSections.length > 0) {
+    // Группировка по секциям (2.2.0): N+1 групп, карточки — те же scenarioRow.
+    renderScenarioGroups(card, items);
   } else {
     const list = el("div", "space-y-2");
     for (const s of items) list.appendChild(scenarioRow(s));
     card.appendChild(list);
   }
   panel.appendChild(card);
+  // Клавиатурная подсказка — одна на список, только когда есть ручки ⠿.
+  if (state.scenarioSections.length > 0 && items.length) appendScenarioKbdHint(panel);
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +307,8 @@ export function renderScenariosList() {
 export async function loadScenariosView() {
   const panel = $("#scenariosPanel");
   if (!panel) return;
+  // R6: даже загрузка заменяет панель скелетоном — во время drag откладывается.
+  if (deferScenarioRerenderIfDragging()) return;
   renderBanner(0);
   const card = el("div", "bg-panel border border-edge rounded-lg p-4");
   card.innerHTML = skeletonRows(3); // loading: skeleton внутри панельного контейнера
@@ -289,12 +318,16 @@ export async function loadScenariosView() {
     await loadTargets(); // свежие цели для nameBadge/KIND_BADGE и #scenFilterSocket
     // Шаблоны нужны редактору сценария («+ из шаблона», R-Q6) — грузятся вместе
     // со списком, чтобы панель не зависела от посещения вкладки «Шаблоны».
-    const [scenarios, messages] = await Promise.all([
+    const [scenarios, messages, sections] = await Promise.all([
       api("/api/scenarios"),
       api("/api/messages"),
+      loadScenarioSections(),
     ]);
     state.scenarios = scenarios;
     state.messagesData = messages;
+    state.scenarioSections = sections;
+    // Полная перерисовка из сети: режим переименования не переживает её.
+    exitScenarioSectionRenameMode();
     renderScenariosList();
   } catch (e) {
     state.scenarios = [];
@@ -324,6 +357,7 @@ const editor = {
   name: "",
   description: "",
   socket: "",           // "" = цель не выбрана
+  sectionId: null,      // секция сценария (null = «Без секции», 2.2.0)
   rules: [],            // черновик правил (объекты в формате ruleForm-payload)
   dirty: false,         // есть несохранённые изменения (UX §5.8)
   saving: false,        // запрос сохранения в полёте (UX §5.9)
@@ -373,6 +407,7 @@ export async function openScenarioEditor(id = null, prefill = null) {
     if (prefill && typeof prefill === "object") {
       if (prefill.name) editor.name = String(prefill.name);
       if (prefill.socket) editor.socket = String(prefill.socket);
+      if (prefill.sectionId != null) editor.sectionId = Number(prefill.sectionId);
       if (Array.isArray(prefill.draftRules)) editor.rules = prefill.draftRules.map(normalizeDraftRule);
     }
     showEditor();
@@ -397,6 +432,7 @@ export async function openScenarioEditor(id = null, prefill = null) {
   editor.name = detail.name;
   editor.description = detail.description || "";
   editor.socket = detail.socket;
+  editor.sectionId = detail.section_id ?? null;
   editor.status = detail.status || "inactive";
   editor.rules = rulesFromDetail(detail);
   showEditor();
@@ -408,7 +444,7 @@ export async function openScenarioEditor(id = null, prefill = null) {
 function resetEditor() {
   Object.assign(editor, {
     open: false, id: null, originalName: "", status: "inactive",
-    name: "", description: "", socket: "", rules: [],
+    name: "", description: "", socket: "", sectionId: null, rules: [],
     dirty: false, saving: false, editingRule: null, addFormOpen: false,
     tplOpen: false, tplMsgId: "",
   });
@@ -659,6 +695,30 @@ function buildBody() {
     targetSec.append(sel, hint, err);
   }
   body.appendChild(targetSec);
+
+  // --- Селект «Секция» (2.2.0): только при наличии секций; клавиатурный
+  // эквивалент drag&drop (scen.section.dragKbdHint). Паттерн селекта цели. ---
+  if (state.scenarioSections.length > 0) {
+    const secSec = el("div");
+    secSec.appendChild(sectionCaption(t("targets.section.colName")));
+    const secSel = el("select", "mt-2 " + FIELD_CLS);
+    secSel.dataset.scenSection = "1";
+    secSel.innerHTML = `<option value="">${esc(t("targets.section.noneOption"))}</option>` +
+      state.scenarioSections.map((sc) => `<option value="${sc.id}">${esc(sc.name)}</option>`).join("");
+    const wanted = editor.sectionId == null ? "" : String(editor.sectionId);
+    secSel.value = wanted;
+    // Секцию удалили, пока модал открыт (другая вкладка) — fallback «Без секции».
+    if (secSel.value !== wanted) editor.sectionId = null;
+    const secTitle = t("scen.section.selectTitle", { name: editor.name || "—" });
+    secSel.title = secTitle;
+    secSel.setAttribute("aria-label", secTitle);
+    secSel.addEventListener("change", () => {
+      editor.sectionId = secSel.value === "" ? null : Number(secSel.value);
+      markDirty();
+    });
+    secSec.appendChild(secSel);
+    body.appendChild(secSec);
+  }
 
   // --- Секция «Правила преобразования» (UX §5.5) ---
   const rulesSec = el("div");
@@ -1181,6 +1241,7 @@ async function resyncDraftFromServer() {
   const detail = await api(`/api/scenarios/${editor.id}`);
   editor.rules = rulesFromDetail(detail);
   editor.status = detail.status || editor.status;
+  editor.sectionId = detail.section_id ?? null;
   editor.dirty = false;
   renderRulesSection();
 }
@@ -1197,6 +1258,41 @@ async function saveScenario() {
   closeEditor();
   toast(t("scen.saved"));
   loadScenariosView(); // обновить список (UX §5.7)
+}
+
+// Незакоммиченная форма правила (добавление ИЛИ правка — одна за раз) обязана
+// попасть в черновик ДО сериализации payload: форма коммитит только по своему
+// submit, и без этого шага «💾 Сохранить» молча терял введённое правило
+// (регрессия 2.0.1). Заполненная, но невалидная форма блокирует сохранение с
+// той же ошибкой, что и submit формы (тост, данные целы); нетронутая форма
+// добавления игнорируется. Поведение кнопок формы не меняется: добавление
+// остаётся открытым (перерисовка пустой формы), правка сворачивается.
+// false = сохранение нужно прервать.
+function commitOpenRuleForm() {
+  const editRule = editor.editingRule;
+  const form = overlayEl.querySelector(editRule ? "[data-scen-rules] form" : "[data-scen-addform] form");
+  if (!form) return true;
+  const res = ruleFormDraft(readRuleFormFields(form), {
+    socket: editor.socket,
+    enabled: editRule ? editRule.enabled !== false : true,
+  });
+  if (res.status === "empty") return true;
+  if (res.status === "invalid") {
+    toast(ruleFormDraftError(res), "err");
+    return false;
+  }
+  if (editRule) {
+    // Правка: применить к черновику и свернуть форму (паритет с submit формы).
+    const idx = editor.rules.indexOf(editRule);
+    if (idx >= 0) editor.rules[idx] = mergeDraftEdit(editRule, res.payload);
+    editor.editingRule = null;
+  } else {
+    // Добавление: правило в черновик; форма остаётся открытой и пустой.
+    editor.rules.push(normalizeDraftRule(res.payload));
+  }
+  markDirty();
+  renderRulesSection();
+  return true;
 }
 
 // Валидация + POST/PUT; true = сценарий сохранён. После успеха editor.id
@@ -1217,12 +1313,18 @@ async function persistScenario() {
     if (targetSel && targetErr) showInlineError(targetSel, targetErr, t("scen.targetRequired"));
     return false;
   }
+  // Незакоммиченная форма правила коммитится в черновик до сериализации;
+  // невалидная форма блокирует сохранение (модал открыт, данные целы).
+  if (!commitOpenRuleForm()) return false;
   editor.saving = true;
   renderFooter(); // кнопка disabled + scen.saving на время запроса
   const payload = {
     name,
     description: editor.description.trim(),
     socket: editor.socket,
+    // Секция (2.2.0): редактор всегда знает привязку (null = «Без секции»);
+    // явная передача поля допустима whole-document контрактом (exclude_unset).
+    section_id: editor.sectionId,
     // Порядок массива = order_index; socket правила берётся из сценария.
     // Диагностика (match_count/last_match_at) в payload НЕ передаётся: сервер
     // переносит её сам по ключу идентичности правила (ADR-006).

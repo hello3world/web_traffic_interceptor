@@ -184,6 +184,20 @@
       tbody.drop-target > tr > td { transition: none; }
       #targetsPanel .mass-panel   { animation: none; }
     }
+
+    /* --- Фича «Секции сценариев» (2.2.0): DnD div-карточек, образец п.1–4 выше --- */
+    div.wti-dragging { opacity: .45; }
+    .scen-group-body { transition: background-color .12s ease; }
+    .scen-group.drop-target > .scen-group-body { background-color: rgba(16, 185, 129, 0.07); }
+    .scen-group.drop-target > .grp-head        { background-color: rgba(16, 185, 129, 0.14);
+                                                 box-shadow: inset 0 1px 0 0 rgba(16, 185, 129, 0.55); }
+    /* На время перетаскивания гасим hover карточек (образец п.3) */
+    body.wti-drag-active div[data-scen-id]:not(.wti-dragging):hover { border-color: inherit; }
+    /* Карточка в ожидании ответа API (образец п.4) */
+    div.wti-pending { opacity: .55; }
+    @media (prefers-reduced-motion: reduce) {
+      .scen-group-body { transition: none; }
+    }
   </style>
 </head>
 <body class="bg-base text-slate-200 min-h-screen antialiased">
@@ -267,6 +281,7 @@
     <section id="tab-scenarios" class="hidden">
       <div class="flex flex-wrap items-center gap-3 mb-1">
         <button id="btnNewScenario" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="scen.new">+ Новый сценарий</button>
+        <button id="btnNewScenarioSection" class="text-sm px-3 py-1.5 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" data-i18n="targets.section.add" data-i18n-title="scen.section.addTitle">+ Секция</button>
         <label class="flex items-center gap-2 text-sm text-slate-400">
           <span data-i18n="scen.filterLabel">Цель:</span>
           <select id="scenFilterSocket" class="bg-panel border border-edge rounded-md px-3 py-1.5 text-sm text-slate-200 min-w-[220px]">
@@ -275,6 +290,19 @@
         </label>
       </div>
       <p class="text-xs text-slate-500 mb-4" data-i18n="scen.hint">Сценарий — именованный набор правил подмены для цели и единственный механизм подмены. Тумблер применяет его через 2–3 с; выключение возвращает трафик в исходное состояние.</p>
+      <!-- Inline-форма создания секции сценариев (2.2.0, зеркало #newSectionForm).
+           Р-49: у #nssCount НЕТ data-i18n-title — title параметрический, задаётся
+           в JS (updateScenarioSectionNameCounter) вместе со счётчиком. -->
+      <div id="newScenarioSectionForm" class="hidden bg-panel border border-edge rounded-lg p-4 mb-4">
+        <div class="flex flex-wrap items-end gap-3">
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span data-i18n="targets.section.nameLabel">Название секции</span>
+            <input id="nssName" data-i18n-ph="targets.section.namePlaceholder" placeholder="напр. Auth" maxlength="80" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm w-56 text-slate-200" />
+          </label>
+          <span id="nssCount" class="text-[10px] text-slate-500 tabular-nums pb-1.5" aria-hidden="true">0/60</span>
+          <button id="nssAdd" class="px-3 py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm" data-i18n="targets.section.create">Создать секцию</button>
+        </div>
+      </div>
       <div id="scenBannerWrap"></div>
       <div id="scenariosPanel"></div>
     </section>
@@ -450,6 +478,6 @@
   </div>
 
   <!-- i18n now loaded via ES module (modules/i18n.js) -->
-  <script type="module" src="/static/app.js?v=14"></script>
+  <script type="module" src="/static/app.js?v=15"></script>
 </body>
 </html>

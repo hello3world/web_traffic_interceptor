@@ -1,9 +1,10 @@
 """Маршруты API настроек целей (settings/targets)."""
 
+import asyncpg
 from fastapi import APIRouter, HTTPException
 
 from .. import crud, database
-from ..models import SettingCreate, SettingUpdate
+from ..models import SettingCreate, SettingRename, SettingUpdate
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -40,8 +41,34 @@ async def api_create_setting(s: SettingCreate):
     try:
         return await crud.create_setting(db, s)
     except crud.SectionNotFoundError as exc:
-        raise HTTPException(
-            status_code=422, detail="section not found") from exc
+        raise HTTPException(status_code=422, detail="section not found") from exc
+
+
+# Переименование цели — POST, а не PUT: смена PK settings.socket каскадно
+# обновляет scenarios (FK ON UPDATE CASCADE, миграция 004), messages и logs
+# (вручную в той же транзакции, crud.rename_setting). Перехват не затрагивается:
+# matcher матчит по url_match, а не по socket. Порядок проверок как в sections:
+# 404 (цель) → 422 (имя) → 409 (дубль). Переименование в то же имя —
+# идемпотентный no-op (200, текущая строка). Auth — общий middleware /api.
+@router.post("/{socket:path}/rename")
+async def api_rename_setting(socket: str, payload: SettingRename):
+    db = await database.get_db()
+    existing = await crud.list_settings(db)
+    if not any(x["socket"] == socket for x in existing):
+        raise HTTPException(status_code=404, detail="socket not found")
+    new_socket = payload.new_socket.strip()
+    if not new_socket:
+        raise HTTPException(status_code=422, detail="new_socket must not be empty")
+    if new_socket != socket and any(x["socket"] == new_socket for x in existing):
+        raise HTTPException(status_code=409, detail="target already exists")
+    try:
+        updated = await crud.rename_setting(db, socket, new_socket)
+    except asyncpg.UniqueViolationError as exc:
+        # Гонка: дубль создан между предпроверкой и UPDATE в транзакции.
+        raise HTTPException(status_code=409, detail="target already exists") from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="socket not found")
+    return updated
 
 
 # Конвертер :path — обязателен: socket (имя цели) может содержать слэши
@@ -54,8 +81,7 @@ async def api_update_setting(socket: str, patch: SettingUpdate):
     try:
         updated = await crud.update_setting(db, socket, patch)
     except crud.SectionNotFoundError as exc:
-        raise HTTPException(
-            status_code=422, detail="section not found") from exc
+        raise HTTPException(status_code=422, detail="section not found") from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="socket not found")
     return updated

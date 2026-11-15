@@ -19,8 +19,7 @@ import asyncpg
 
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
 MAX_LOGS = int(os.environ.get("MAX_LOGS", "50000"))
 
 # Персистентный пул подключений. Создаётся в init_db(), закрывается в close_db().
@@ -230,7 +229,55 @@ BEGIN
 END $$;
 """,
     ),
-    # будущие фазы добавляют (4, ...) — только append,
+    (
+        4,
+        "target_rename_cascade",
+        """
+-- Миграция 004: каскадное переименование целей (settings.socket — PRIMARY KEY).
+-- FK scenarios.socket пересоздаётся с ON UPDATE CASCADE: UPDATE PK теперь
+-- автоматически обновляет scenarios.socket. ON DELETE CASCADE миграции 003
+-- сохраняется. messages.socket и logs.socket FK не имеют — их каскад выполняет
+-- crud.rename_setting вручную в той же транзакции. Миграция аддитивна и
+-- идемпотентна: данные не изменяются, только правило обновления FK.
+ALTER TABLE scenarios DROP CONSTRAINT IF EXISTS scenarios_socket_fkey;
+ALTER TABLE scenarios ADD CONSTRAINT scenarios_socket_fkey
+    FOREIGN KEY (socket) REFERENCES settings(socket)
+    ON UPDATE CASCADE ON DELETE CASCADE;
+""",
+    ),
+    (
+        5,
+        "scenario_sections",
+        """
+-- Миграция 005: секции сценариев (группировка по аналогии с секциями целей, 002).
+-- Аддитивна и идемпотентна; выполняется в одной транзакции.
+CREATE TABLE IF NOT EXISTS scenario_sections (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    order_index INTEGER NOT NULL DEFAULT 0,   -- серверный ручной порядок
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+-- Уникальность имени без учёта регистра после trim (как uq_sections_name_lower).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_scenario_sections_name_lower
+    ON scenario_sections (lower(btrim(name)));
+
+-- Уникальность позиции: порядок секций без дублей (как uq_sections_order).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_scenario_sections_order
+    ON scenario_sections (order_index);
+
+-- Привязка сценария к секции. ON DELETE SET NULL — удаление секции
+-- ОСВОБОЖДАЕТ сценарии, каскадное удаление сценариев запрещено.
+-- Существующие сценарии остаются без секции (колонка NULL по умолчанию).
+ALTER TABLE scenarios
+    ADD COLUMN IF NOT EXISTS section_id INTEGER
+        REFERENCES scenario_sections(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_scenarios_section
+    ON scenarios (section_id);
+""",
+    ),
+    # будущие фазы добавляют (6, ...) — только append,
     # никогда правка применённых
 ]
 
@@ -353,8 +400,7 @@ async def _enforce_log_retention(conn: asyncpg.Connection) -> None:
             MAX_LOGS,
         )
         removed = count - MAX_LOGS
-        logger.info(
-            "Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
+        logger.info("Log retention: removed %d old log entries (kept %d)", removed, MAX_LOGS)
 
 
 async def init_db() -> None:
@@ -381,5 +427,4 @@ async def init_db() -> None:
         await pool.close()
         raise
     _pool = pool
-    logger.info("Database initialized (PostgreSQL): %s",
-                DATABASE_URL.split("@")[-1])
+    logger.info("Database initialized (PostgreSQL): %s", DATABASE_URL.split("@")[-1])

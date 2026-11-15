@@ -170,8 +170,7 @@ class TestSecurityHeaders:
     async def test_referrer_policy(self, client):
         """Referrer-Policy: strict-origin-when-cross-origin на всех ответах."""
         resp = await client.get("/api/scenarios")
-        assert resp.headers.get(
-            "Referrer-Policy") == "strict-origin-when-cross-origin"
+        assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
 
     async def test_no_cache_on_root(self, client):
         """Корневой путь имеет no-cache заголовки."""

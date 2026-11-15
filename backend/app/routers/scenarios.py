@@ -3,9 +3,10 @@
 Тонкий REST-слой над готовым CRUD (арх. §8): whole-document POST/PUT
 (ADR-006), идемпотентные activate/deactivate (арх. §8.3). Исключения слоя
 данных маппятся в HTTPException (арх. §8.3): ScenarioNameConflictError → 409,
-ScenarioTargetMissingError → 422. Прочие ошибки БД не перехватываются и уходят
-в error_handling_middleware (500). Auth — существующий middleware (API_TOKEN,
-арх. §11), отдельных Depends не требуется.
+ScenarioTargetMissingError → 422, SectionNotFoundError → 422 (section_id
+ссылается на несуществующую секцию сценариев). Прочие ошибки БД не
+перехватываются и уходят в error_handling_middleware (500). Auth — существующий
+middleware (API_TOKEN, арх. §11), отдельных Depends не требуется.
 """
 
 import logging
@@ -37,6 +38,8 @@ async def api_create_scenario(scenario: ScenarioIn):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except crud.ScenarioTargetMissingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except crud.SectionNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     logger.info("scenario %s: id=%d name=%s", "created", created["id"], created["name"])
     return created
 
@@ -56,6 +59,8 @@ async def api_update_scenario(scenario_id: int, scenario: ScenarioIn):
     """Whole-document обновление: метаданные + полная замена правил.
 
     Status НЕ меняется (активация — отдельная операция, арх. §4.3).
+    section_id — три состояния через exclude_unset: поля нет → привязка не
+    меняется; null → снять; int → привязать (несуществующая секция → 422).
     """
     db = await database.get_db()
     try:
@@ -63,6 +68,8 @@ async def api_update_scenario(scenario_id: int, scenario: ScenarioIn):
     except crud.ScenarioNameConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except crud.ScenarioTargetMissingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except crud.SectionNotFoundError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="scenario not found")

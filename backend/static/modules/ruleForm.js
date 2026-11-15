@@ -6,10 +6,40 @@
  * Единственный потребитель — модал-редактор сценария (scenarios.js).
  *
  * Чистая логика черновика (нормализация, перекрытия, бейджи) — rulesCore.js.
+ * Валидация и сборка payload формы — тоже rulesCore.js (ruleFormDraft): её же
+ * использует сохранение сценария для коммита незакоммиченной формы.
  */
 
 import { t } from "./i18n.js";
 import { el, esc, toast, dirOptions, prettyJSON, highlightJSON, autoResize } from "./utils.js";
+import { ruleFormDraft } from "./rulesCore.js";
+
+/**
+ * Сырые значения полей формы правила — вход ruleFormDraft (rulesCore.js).
+ * DOM-чтение живёт здесь, а не в чистом модуле; FormData берёт и скрытые поля
+ * (паритет с прежним submit).
+ * @param {HTMLFormElement} form форма из ruleForm()
+ */
+export function readRuleFormFields(form) {
+  const fd = new FormData(form);
+  return {
+    rule_type: fd.get("rule_type"),
+    direction: fd.get("direction"),
+    value_type: fd.get("value_type"),
+    match: fd.get("match"),
+    new_value: fd.get("new_value"),
+    body_value: fd.get("body_value"),
+  };
+}
+
+/**
+ * Текст ошибки черновика формы: коды ошибок возвращает ruleFormDraft, перевод
+ * здесь (BR-21). Пустая форма по submit — та же ошибка «заполните поля».
+ * @param {{status: string, error?: string, err?: string}} res результат ruleFormDraft
+ */
+export function ruleFormDraftError(res) {
+  return res.error === "badJson" ? t("rule.badJson", { err: res.err }) : t("rule.fillFields");
+}
 
 /**
  * Форма добавления/правки правила.
@@ -143,35 +173,16 @@ export function ruleForm(socket, kind = "ws", editRule = null, onCancel = null, 
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    const fd = new FormData(form);
-    const ruleType = fd.get("rule_type");
-    const direction = fd.get("direction") || "response";
     const keepEnabled = isEdit ? !!editRule.enabled : true;
-    let payload;
-    if (ruleType === "set_body") {
-      const bodyStr = (fd.get("body_value") || "").trim();
-      if (!bodyStr) { toast(t("rule.fillFields"), "err"); return; }
-      try { JSON.parse(bodyStr); } catch (err) {
-        toast(t("rule.badJson", { err: err.message }), "err"); return;
-      }
-      payload = {
-        socket, rule_type: "set_body", match_key: null, match_value: null,
-        new_value: bodyStr, value_type: "json", direction, enabled: keepEnabled,
-      };
-    } else {
-      const match = (fd.get("match") || "").trim();
-      const newVal = fd.get("new_value");
-      if (!match || newVal === "") { toast(t("rule.fillFields"), "err"); return; }
-      payload = {
-        socket, rule_type: ruleType,
-        match_key: ruleType === "set_key" || ruleType === "set_path" ? match : null,
-        match_value: ruleType === "replace_value" ? match : null,
-        new_value: newVal, value_type: fd.get("value_type") || "string", direction, enabled: keepEnabled,
-      };
+    const res = ruleFormDraft(readRuleFormFields(form), { socket, enabled: keepEnabled });
+    if (res.status !== "ok") {
+      // Невалидная (в т.ч. пустая) форма — ошибка, черновик не трогаем.
+      toast(ruleFormDraftError(res), "err");
+      return;
     }
     // Черновой режим — единственный: правило уходит в локальный черновик
     // потребителя (редактор сценария), никаких обращений к API.
-    onDraftSubmit(payload);
+    onDraftSubmit(res.payload);
   });
   return form;
 }

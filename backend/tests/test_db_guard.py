@@ -71,16 +71,14 @@ class TestTestingFlag:
 # --------------------------------------------------------------------------
 class TestDsnGuards:
     def test_default_dsn_points_to_app_test(self):
-        assert guard.database_name_from_dsn(
-            guard.resolve_test_dsn({})) == "app_test"
+        assert guard.database_name_from_dsn(guard.resolve_test_dsn({})) == "app_test"
 
     def test_explicit_dsn_used_when_set(self):
         env = {"DATABASE_URL": "postgresql://u:p@host:5432/custom_test"}
         assert guard.resolve_test_dsn(env) == env["DATABASE_URL"]
 
     def test_empty_dsn_falls_back_to_default(self):
-        assert guard.resolve_test_dsn(
-            {"DATABASE_URL": ""}) == guard.DEFAULT_TEST_DSN
+        assert guard.resolve_test_dsn({"DATABASE_URL": ""}) == guard.DEFAULT_TEST_DSN
 
     @pytest.mark.parametrize(
         ("dsn", "expected"),
@@ -96,8 +94,7 @@ class TestDsnGuards:
 
     def test_dsn_without_database_rejected(self):
         with pytest.raises(ValueError, match="имени базы"):
-            guard.database_name_from_dsn(
-                "postgresql://app:app_secret@localhost:5432")
+            guard.database_name_from_dsn("postgresql://app:app_secret@localhost:5432")
 
     def test_is_test_database_name(self):
         assert guard.is_test_database_name("app_test")
@@ -114,8 +111,7 @@ class TestDsnGuards:
     def test_production_db_rejected_even_with_testing(self, monkeypatch):
         """TESTING=1 не спасает базу без суффикса ``_test``."""
         monkeypatch.setenv("TESTING", "1")
-        monkeypatch.setenv(
-            "DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
+        monkeypatch.setenv("DATABASE_URL", "postgresql://app:app_secret@localhost:5432/app")
         bootstrap = AsyncMock()
         monkeypatch.setattr(guard, "_bootstrap_test_database", bootstrap)
         with pytest.raises(pytest.UsageError, match="_test"):
@@ -124,8 +120,7 @@ class TestDsnGuards:
 
     def test_dsn_without_db_name_rejected(self, monkeypatch):
         monkeypatch.setenv("TESTING", "1")
-        monkeypatch.setenv(
-            "DATABASE_URL", "postgresql://app:app_secret@localhost:5432")
+        monkeypatch.setenv("DATABASE_URL", "postgresql://app:app_secret@localhost:5432")
         with pytest.raises(pytest.UsageError, match="имени базы"):
             guard.pytest_configure(config=None)
 
@@ -156,8 +151,7 @@ class TestCleanupGuard:
         """Маркер на месте → DELETE по всем таблицам из списка."""
         conn = FakeConn(marker_exists=True)
         await guard._wipe_tables(conn)
-        assert conn.executed == [
-            f"DELETE FROM {t}" for t in guard.CLEANUP_TABLES]
+        assert conn.executed == [f"DELETE FROM {t}" for t in guard.CLEANUP_TABLES]
 
     async def test_cleanup_allowed_for_suite_created_db(self):
         """База, созданная самим набором, очищается даже без маркера."""
@@ -169,20 +163,25 @@ class TestCleanupGuard:
         """Порядок очистки учитывает FK: дети раньше родителей.
 
         ОБНОВЛЕНО при консолидации подмены (миграция 003): таблица ``rules``
-        удалена из БД и из списка очистки. Нормативный состав — 6 таблиц,
+        удалена из БД и из списка очистки. ОБНОВЛЕНО при группировке сценариев
+        (миграция 005): добавлена ``scenario_sections`` ПОСЛЕ ``scenarios``:
+        scenarios.section_id — FK на scenario_sections.id, значит scenarios
+        дочь, а scenario_sections родитель. Нормативный состав — 7 таблиц,
         ``sections`` стоит ПОСЛЕ ``settings``: settings.section_id — FK на
-        sections.id, значит settings дочь, а sections родитель. Проверка
-        состава через точный кортеж сохранена (порядок нормативен).
+        sections.id. Проверка состава через точный кортеж сохранена
+        (порядок нормативен).
         """
         order = {t: i for i, t in enumerate(guard.CLEANUP_TABLES)}
         assert order["scenario_rules"] < order["scenarios"]
         assert order["scenarios"] < order["settings"]
         assert order["settings"] < order["sections"]
+        assert order["scenarios"] < order["scenario_sections"]
         assert guard.CLEANUP_TABLES == (
             "scenario_rules",
             "scenarios",
             "logs",
             "settings",
             "sections",
+            "scenario_sections",
             "messages",
         )

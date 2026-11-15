@@ -12,6 +12,11 @@ import { loadScenariosView, openScenarioEditor, renderScenariosList } from "./mo
 import { loadTargets, fillTargetSelects, loadTargetsView, createTargetFromConn, targetRow, notifyTargetConflicts,
   toggleSectionForm, closeSectionForm, submitSectionForm, updateSectionNameCounter,
   isSectionRenameActive, cancelSectionRename, syncNewTargetSectionField } from "./modules/targets.js";
+import { isTargetRenameActive, cancelTargetRename } from "./modules/targetsRename.js";
+import {
+  toggleScenarioSectionForm, closeScenarioSectionForm, submitScenarioSectionForm,
+  updateScenarioSectionNameCounter, isScenarioSectionRenameActive, cancelScenarioSectionRename,
+} from "./modules/scenarioSections.js";
 import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount, fillScenarioSelect } from "./modules/templates.js";
 import { initChangelog, loadVersionBadge, closeChangelog, isChangelogOpen } from "./modules/changelog.js";
 
@@ -99,6 +104,10 @@ function init() {
     const nsForm = $("#newSectionForm");
     if (nsForm) nsForm.setAttribute("aria-label", t("targets.section.formTitle"));
     updateSectionNameCounter();
+    // Форма секции сценариев — тот же приём (2.2.0).
+    const nssForm = $("#newScenarioSectionForm");
+    if (nssForm) nssForm.setAttribute("aria-label", t("targets.section.formTitle"));
+    updateScenarioSectionNameCounter();
     const active = localStorage.getItem("wti_tab") || "traffic";
     if (active === "traffic") renderTrafficRail();
     if (active === "scenarios") loadScenariosView();
@@ -141,6 +150,16 @@ function init() {
     state.scenFilterSocket = e.target.value;
     renderScenariosList();
   });
+
+  // Inline-форма создания секции сценариев (2.2.0, зеркало формы секций целей).
+  // Здесь ТОЛЬКО привязка событий: валидация/запрос/toast — в scenarioSections.js.
+  $("#btnNewScenarioSection").addEventListener("click", toggleScenarioSectionForm);
+  $("#nssName").addEventListener("input", updateScenarioSectionNameCounter);
+  // Enter в поле имени = клик по «Создать секцию»; disabled-кнопка клик игнорирует.
+  $("#nssName").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("#nssAdd").click(); }
+  });
+  $("#nssAdd").addEventListener("click", () => { void submitScenarioSectionForm(); });
 
   // Вкладка «Шаблоны»
   $("#msgNew").addEventListener("click", msgNew);
@@ -269,9 +288,20 @@ function init() {
       //     Если фокус в самом поле, Esc гасится ещё на <table> (targets.js,
       //     stopPropagation, §11.3) — эта ветка ловит Esc при фокусе вне поля.
       if (isSectionRenameActive()) { cancelSectionRename(); return; }
+      // (3б) режим inline-переименования цели — тот же приоритет, что и у
+      //      секции: состояние внутри таблицы, выход раньше форм. Esc при
+      //      фокусе В поле гасится на панели (targetsRename.js, stopPropagation).
+      if (isTargetRenameActive()) { cancelTargetRename(); return; }
+      // (3в) режим inline-переименования секции сценариев (2.2.0) — тот же
+      //      приоритет: состояние внутри списка, выход раньше форм. Esc при
+      //      фокусе В поле гасится на панели (scenarioSections.js).
+      if (isScenarioSectionRenameActive()) { cancelScenarioSectionRename(); return; }
       // (4) inline-форма создания секции: скрыть + очистить + фокус на кнопку.
       const nsFormEsc = $("#newSectionForm");
       if (nsFormEsc && !nsFormEsc.classList.contains("hidden")) { closeSectionForm(); return; }
+      // (4б) форма создания секции сценариев (2.2.0) — тот же приём.
+      const nssFormEsc = $("#newScenarioSectionForm");
+      if (nssFormEsc && !nssFormEsc.classList.contains("hidden")) { closeScenarioSectionForm(); return; }
       const ntForm = $("#newTargetForm");
       if (ntForm && !ntForm.classList.contains("hidden")) {
         ntForm.classList.add("hidden");

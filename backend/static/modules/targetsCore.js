@@ -269,6 +269,81 @@ export function moveErrorKey(status) {
 }
 
 /**
+ * Клиентская предпроверка нового имени цели, зеркальная серверной валидации
+ * `POST /api/settings/{socket}/rename` (trim + непустое → 422). Лимита длины
+ * у socket нет — в отличие от имён секций. Предпроверка НЕ отменяет серверную:
+ * уникальность (409) клиенту полностью недоступна.
+ *
+ * @param {string} rawValue сырое значение поля ввода
+ * @returns {{name: string, errorKey: string|null}} `name` — всегда TRIMMED имя;
+ *   `errorKey` — `null` при успехе либо ключ i18n для toast'а.
+ */
+export function validateTargetName(rawValue) {
+  const name = String(rawValue === null || rawValue === undefined ? "" : rawValue).trim();
+  const errorKey = name.length === 0 ? "targets.rename.errEmptyName" : null;
+  return { name, errorKey };
+}
+
+/**
+ * Классификация ошибки ПЕРЕИМЕНОВАНИЯ цели по HTTP-статусу.
+ *
+ * Отдельный классификатор рядом с `sectionErrorKey`/`moveErrorKey` — тот же
+ * принцип Р-46: один статус на разных эндпоинтах значит разное. Здесь
+ * 404 = «цель исчезла», 409 = «имя занято», 422 = «пустое имя».
+ *
+ * Вход — ТОЛЬКО `err.status`, без парсинга `err.message` (арх. §4.3).
+ * Возвращается КЛЮЧ словаря, а не текст (BR-21). `null` = сеть / 500:
+ * вызывающий код показывает `err.message` через механизм `api()`.
+ *
+ * @param {number|undefined} status
+ * @returns {string|null} ключ i18n либо `null`
+ */
+export function targetRenameErrorKey(status) {
+  if (status === 409) return "targets.rename.errDuplicate";
+  if (status === 422) return "targets.rename.errEmptyName";
+  if (status === 404) return "targets.rename.errGone";
+  return null;
+}
+
+/**
+ * Перенос ссылок на цель после успешного переименования (socket — PK,
+ * миграция 004 каскадит scenarios/messages/logs на сервере; клиент обязан
+ * перенести ЛОКАЛЬНЫЕ ссылки, иначе фильтры/выбор/черновики «повиснут» на
+ * старом имени до перезагрузки страницы).
+ *
+ * Чистая функция: входы НЕ мутируются (ND-п.21) — возвращаются НОВЫЕ
+ * Set/объект/массивы. Совпадение `oldSocket === newSocket` — естественный
+ * no-op: подстановка тождественна, структуры всё равно новые.
+ *
+ * @param {{scenFilter?: string, trafficFilter?: string,
+ *   selection?: Iterable<string>, drafts?: object, logs?: Array<object>}} refs
+ *   текущие ссылки: фильтр вкладки «Сценарии», фильтр трафика, мультивыбор,
+ *   черновики inline-правки, записи трафика
+ * @param {string} oldSocket прежнее имя цели
+ * @param {string} newSocket новое имя цели
+ * @returns {{scenFilter: string, trafficFilter: string, selection: Set<string>,
+ *   drafts: object, logs: Array<object>}} новые структуры с перенесёнными ссылками
+ */
+export function remapTargetRefs(refs, oldSocket, newSocket) {
+  const src = refs || {};
+  const swap = (value) => (value === oldSocket ? newSocket : value);
+  const selection = new Set();
+  for (const socket of src.selection || []) selection.add(swap(socket));
+  const drafts = {};
+  for (const [socket, draft] of Object.entries(src.drafts || {})) drafts[swap(socket)] = draft;
+  const logs = (src.logs || []).map((log) =>
+    log && log.socket === oldSocket ? { ...log, socket: newSocket } : log
+  );
+  return {
+    scenFilter: swap(src.scenFilter ?? ""),
+    trafficFilter: swap(src.trafficFilter ?? ""),
+    selection,
+    drafts,
+    logs,
+  };
+}
+
+/**
  * Нормализация идентификатора секции к сравниваемому виду (UX §6.4, FR-D-6).
  *
  * Нужна для guard'а «значение не изменилось — запрос НЕ отправляем»: сервер

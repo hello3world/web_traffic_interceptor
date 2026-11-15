@@ -26,6 +26,11 @@ export const state = {
   busySockets: new Set(), // socket целей с запросом в полёте — guard от повторных drop/change
   massBusy: false,     // блокировка кнопок массовой панели на время операции (FR-M-18)
   renamingSectionId: null, // id секции в режиме inline-переименования — для приоритета Esc
+  renamingTargetSocket: null, // socket цели в режиме inline-переименования — для приоритета Esc
+  // --- Фича «Секции сценариев» (2.2.0, по аналогии с секциями целей) ---
+  scenarioSections: [], // [{id, name, order_index, created_at}] в серверном порядке
+  renamingScenarioSectionId: null, // id секции сценариев в режиме inline-переименования — для Esc
+  collapsedScenarioSections: new Set(), // ключи свёрнутых групп ("none" / строка id)
 };
 
 // Registry for tab render callbacks (set by app.js to avoid circular deps).

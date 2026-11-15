@@ -72,6 +72,65 @@ export function mergeDraftEdit(prev, payload) {
   return next;
 }
 
+/**
+ * Черновик незакоммиченной формы правила (добавление/правка) — общий шаг
+ * submit формы (ruleForm.js) и сохранения сценария (scenarios.js).
+ *
+ * Форма коммитит payload только по своему submit, а «💾 Сохранить» сценария
+ * сериализует лишь editor.rules — без этого шага заполненная форма молча
+ * терялась (регрессия 2.0.1). Вызывающий код прогоняет открытую форму через
+ * ruleFormDraft ДО сериализации:
+ *   { status: "empty" }   — форма не тронута, коммитить нечего (игнорируется);
+ *   { status: "invalid", error, err? } — поля заполнены, но невалидны:
+ *     сохранение блокируется; error — код "fillFields" | "badJson", перевод
+ *     делает вызывающий код (BR-21);
+ *   { status: "ok", payload } — payload формата ruleForm готов к коммиту.
+ *
+ * «Тронута» = любое поле ввода непусто (селекты сами по себе правило не
+ * задают); форма правки существующего правила заполнена всегда. Валидация и
+ * поля payload — паритет с прежним submit формы: match тримится, new_value
+ * нет, тело set_body тримится и обязано быть валидным JSON.
+ *
+ * @param {object|null} fields сырые поля формы (readRuleFormFields): rule_type,
+ *   direction, value_type, match, new_value, body_value
+ * @param {object} [opts] socket — цель сценария; enabled — состояние правила
+ *   для формы правки (добавление всегда enabled: true)
+ */
+export function ruleFormDraft(fields, { socket = "", enabled = true } = {}) {
+  const f = fields || {};
+  const ruleType = f.rule_type || "set_body";
+  const direction = f.direction || "response";
+  const match = String(f.match ?? "").trim();
+  const newVal = f.new_value ?? "";
+  const bodyStr = String(f.body_value ?? "").trim();
+  if (!match && newVal === "" && !bodyStr) return { status: "empty" };
+  if (ruleType === "set_body") {
+    if (!bodyStr) return { status: "invalid", error: "fillFields" };
+    try {
+      JSON.parse(bodyStr);
+    } catch (err) {
+      return { status: "invalid", error: "badJson", err: err.message };
+    }
+    return {
+      status: "ok",
+      payload: {
+        socket, rule_type: "set_body", match_key: null, match_value: null,
+        new_value: bodyStr, value_type: "json", direction, enabled,
+      },
+    };
+  }
+  if (!match || newVal === "") return { status: "invalid", error: "fillFields" };
+  return {
+    status: "ok",
+    payload: {
+      socket, rule_type: ruleType,
+      match_key: ruleType === "set_key" || ruleType === "set_path" ? match : null,
+      match_value: ruleType === "replace_value" ? match : null,
+      new_value: newVal, value_type: f.value_type || "string", direction, enabled,
+    },
+  };
+}
+
 /** Направления пересекаются: "both" перекрывает всё, иначе — точное совпадение. */
 function dirsOverlap(d1, d2) {
   return d1 === "both" || d2 === "both" || d1 === d2;

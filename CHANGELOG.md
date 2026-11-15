@@ -14,6 +14,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.2.1] - 2026-11-15
+
+### Fixed
+
+- **The «Цели» tab crashed with «Ошибка загрузки» (regression of 2.1.0).**
+  `loadTargetsView` calls `exitTargetRenameMode()` (rename mode must not
+  survive a network reload of the tab), but the symbol was missing from the
+  named import of `targetsRename.js` — every opening of the targets tab threw
+  `ReferenceError` and rendered the error state instead of the target list.
+  Fixed the import; added a source-scan regression test
+  (`targetsRename.test.mjs`) locking that every `targetsRename.js` export
+  called in `targets.js` is imported — pytest/ruff/node pure-module tests
+  could not catch this class of DOM-module wiring bug.
+
+## [2.2.0] - 2026-11-15
+
+### Added
+
+- **Scenarios can be grouped into sections («Сценарии» tab), mirroring the
+  target-sections pattern.** Migration 005 adds `scenario_sections` (same
+  shape as `sections`: unique name via `lower(btrim(name))`, unique
+  `order_index`, `created_at`) and a nullable `scenarios.section_id` FK with
+  `ON DELETE SET NULL` — deleting a section unbinds its scenarios, never
+  deletes them; existing scenarios stay section-less. New REST router
+  `/api/scenario-sections` (GET/POST, static PUT `/reorder` declared before
+  PUT `/{id}`, DELETE; 422/409/404 with string `detail`, same name validation,
+  case-insensitive uniqueness and transactional reorder as target sections;
+  protected by the existing `/api` auth middleware). Binding goes through the
+  existing whole-document `PUT /api/scenarios/{id}`: `section_id` is
+  three-state via `exclude_unset` (absent → unchanged, null → unbind, int →
+  bind; unknown section → 422), so the rules-replacement contract is
+  untouched; scenario list and detail responses now include `section_id`.
+  Interception is unaffected — the internal rules payload does not change.
+  In the UI the list renders N+1 collapsible groups («Без секции» always
+  last) with a section creation panel, inline rename, delete-with-confirm,
+  manual ↑/↓ order and drag&drop of scenario cards between sections (a move
+  re-saves the full document, preserving all rules); the scenario editor
+  gains a «Секция» select as the keyboard alternative. Base scenarios are
+  grouped like any other; card actions (toggle, edit, delete, rules count)
+  are unchanged, and with zero sections the list stays flat as before. New
+  UI logic lives in `scenarioSections.js` (DI pattern of `targetsRename.js`),
+  pure grouping/collapse logic in DOM-free `scenarioSectionsCore.js` with
+  node tests; new i18n keys in both ru/en, shared section texts reused.
+
+## [2.1.0] - 2026-11-15
+
+### Added
+
+- **Targets can be renamed in place («✎» on «Цели»).** The target name is the
+  `settings.socket` primary key, so renaming is a cascading identifier change,
+  not a display alias: new endpoint `POST /api/settings/{socket:path}/rename`
+  with body `{"new_socket": "…"}` updates the key and, in one transaction,
+  `scenarios.socket` (FK recreated with `ON UPDATE CASCADE` by migration 004,
+  `ON DELETE CASCADE` preserved) plus `messages.socket` and `logs.socket`
+  (updated manually — they have no FK), so scenarios, templates and traffic
+  history keep their link to the target. Interception is unaffected: the
+  matcher keys on `url_match`, which never changes. Validation mirrors the
+  sections precedent (404 missing target → 422 empty/whitespace name after
+  trim → 409 duplicate); renaming to the same name is an idempotent no-op
+  (200). The endpoint is protected by the existing `/api` auth middleware.
+  In the UI the name cell turns into an inline input with ✓/✕ (same pattern
+  as section renaming: Enter saves, Esc/outside click cancels, one rename
+  mode at a time), errors are classified toasts that keep the typed value,
+  and after success the local state (scenario/traffic filters, multi-select,
+  inline drafts, traffic records) and the target selects are remapped without
+  a page reload. New i18n keys in both ru/en; migration 004 is additive and
+  idempotent, existing data is preserved.
+
+## [2.0.1] - 2026-11-15
+
+### Fixed
+
+- **Scenario editor no longer loses an unsubmitted rule on «💾 Сохранить».**
+  The add/edit rule form committed its payload to the draft only on its own
+  submit («+ Добавить» / «Сохранить правку»), while saving the scenario
+  serialized just `editor.rules` — a filled but unsubmitted form was silently
+  dropped and the «saved» toast appeared without the rule. `persistScenario()`
+  now commits the open rule form into the draft before serialization (shared
+  pure `ruleFormDraft` in `rulesCore.js`, also used by the form submit): a valid
+  form is added/merged into the draft, a filled-but-invalid form (empty required
+  fields, broken `set_body` JSON) blocks the save with the usual error toast and
+  keeps the data, an untouched add form is ignored. Covers the save button,
+  Ctrl+Enter and the generate-from-template path in «new» mode; form button
+  behavior («+ Добавить» stays open, edit collapses) is unchanged.
+
 ## [2.0.0] - 2026-11-14
 
 ### Changed

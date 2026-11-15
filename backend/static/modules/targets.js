@@ -10,6 +10,7 @@ import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSec
 import { loadSections, sectionNameById, sectionById, createSection, renameSection, deleteSection, reorderSections } from "./sections.js";
 import { initTargetsMass, syncSelectionUI, runMassAction, onRowCheckChange, onBulkCheckChange } from "./targetsMass.js";
 import { initTargetsDnd, createDndState, isDragging, attachDragHandlers, dragHandleHtml, appendKbdHint } from "./targetsDnd.js";
+import { initTargetsRename, targetRenameControlsHtml, targetRenameButtonHtml, exitTargetRenameMode } from "./targetsRename.js";
 
 // ---------------------------------------------------------------------------
 // Внедрение зависимостей в targetsMass.js (TSM-013, долг Д-1 направление 2)
@@ -26,7 +27,7 @@ import { initTargetsDnd, createDndState, isDragging, attachDragHandlers, dragHan
 // нормативными экспортами `targets.js`, поэтому ни `app.js`, ни будущий
 // `targetsDnd.js` не обязаны знать о переносе. `syncSelectionUI` импортирован, а
 // не только реэкспортирован: его вызывает шаг 14 `renderTargetsFromState`.
-initTargetsMass({ loadTargetsView, conflictsMapOf });
+initTargetsMass({ loadTargetsView, conflictsMapOf }); initTargetsRename({ loadTargetsView, rerenderTargetsPanel });
 export { syncSelectionUI, runMassAction };
 
 // ---------------------------------------------------------------------------
@@ -308,7 +309,7 @@ export function targetRow(setting, scenarios, conflicts, ctx) {
       <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
     </td>
     <td class="px-3 py-2.5 align-top">
-      ${dragHandle}<span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>
+      ${dragHandle}${state.renamingTargetSocket === socket ? targetRenameControlsHtml(socket) : `<span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>`}
       ${isDemoTarget(socket) ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-medium ${DEMO_BADGE} align-middle ml-1">${esc(t("demo.badge"))}</span>` : ""}
       ${conflictBadge}
       ${!isEnabled ? `<div class="text-[10px] text-amber-300/80 mt-1">${esc(t("rules.subOffTag"))}</div>` : ""}
@@ -333,7 +334,7 @@ export function targetRow(setting, scenarios, conflicts, ctx) {
           : `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30" title="${esc(t("targets.enableSubTitle"))}">▶</button>`}
         <button data-openscenarios="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" title="${esc(t("targets.openScenariosTitle"))}">${esc(t("targets.openScenarios"))}</button>
         <button data-savesetting="${esc(socket)}" disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rules.saveTarget"))}</button>
-        <button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
+        ${targetRenameButtonHtml(socket)}<button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
       </div>
     </td>`;
 
@@ -552,7 +553,6 @@ async function handleDeleteTarget(socket) {
     toast(e.message, "err");
   }
 }
-
 
 // ---------------------------------------------------------------------------
 // Сортируемые заголовки (TASK-015, UX §9.1-§9.5, арх. §9.2/§9.6)
@@ -1157,7 +1157,7 @@ export async function submitSectionForm() {
  * в заголовке: один источник разметки — нет расхождения двух её копий.
  */
 export function startSectionRename(id) {
-  if (state.renamingSectionId !== null) return;   // один режим за раз
+  if (state.renamingSectionId !== null || state.renamingTargetSocket !== null) return;   // один режим за раз
   if (!sectionById(state.sections, id)) return;   // секции уже нет (PD-23)
   state.renamingSectionId = id;
   // UX §4.4: input.focus() + input.select() — имя выделено целиком, один
@@ -1445,7 +1445,7 @@ export async function loadTargetsView() {
     // именем, молча выбросив несохранённый ввод пользователя. Вход/выход в режим
     // идут только через rerenderTargetsPanel (без сети), поэтому снятие здесь
     // не ломает ни один штатный путь.
-    exitSectionRenameMode();
+    exitSectionRenameMode(); exitTargetRenameMode();
 
     // Шаг 7
     panel.innerHTML = "";

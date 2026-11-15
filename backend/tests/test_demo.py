@@ -27,8 +27,7 @@ from app.demo import (
 pytestmark = pytest.mark.asyncio
 
 # Добавляем mitmproxy/ в sys.path для импорта движка (приём из test_engine.py).
-_mitm_dir = str(pathlib.Path(
-    __file__).resolve().parent.parent.parent / "mitmproxy")
+_mitm_dir = str(pathlib.Path(__file__).resolve().parent.parent.parent / "mitmproxy")
 if _mitm_dir not in sys.path:
     sys.path.insert(0, _mitm_dir)
 
@@ -144,8 +143,7 @@ class TestDemoApi:
         settings = (await client.get("/api/settings")).json()
         assert any(s["socket"] == DEMO_SOCKET for s in settings)
         scenarios = (await client.get("/api/scenarios")).json()
-        base = [s for s in scenarios if s["socket"]
-                == DEMO_SOCKET and s["is_base"]]
+        base = [s for s in scenarios if s["socket"] == DEMO_SOCKET and s["is_base"]]
         assert len(base) == 1
         assert base[0]["status"] == "active"
         assert base[0]["rules_count"] == 1

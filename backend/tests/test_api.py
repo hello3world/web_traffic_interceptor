@@ -14,7 +14,11 @@
 
 import json
 
+import httpx
 import pytest
+import pytest_asyncio
+
+from app import database
 
 pytestmark = pytest.mark.asyncio
 
@@ -325,6 +329,166 @@ class TestSettingsCRUD:
         resp = await client.delete("/api/settings/%2Fapi%2Fv1%2Fminers%2Fdashboard_ws")
         assert resp.status_code == 200
         assert (await client.get("/api/settings")).json() == []
+
+
+# --------------------------------------------------------------------------
+# Переименование целей (миграция 004): POST /api/settings/{socket:path}/rename
+# --------------------------------------------------------------------------
+class TestSettingsRename:
+    async def test_rename_success_and_cascade(self, client):
+        """Успех: PK переименован, каскад в scenarios/messages/logs одной
+        транзакцией; url_match/kind/method/enabled не меняются (перехват
+        матчит по url_match, а не по socket)."""
+        await create_target(client, "Old", "/ws/old", kind="http", method="POST")
+        scenario = await create_scenario(
+            client,
+            "Old",
+            "S1",
+            [{"rule_type": "set_key", "match_key": "a", "new_value": "b"}],
+        )
+        await create_template(client, "T1", "Old", {"x": 1})
+        db = await database.get_db()
+        await db.execute("INSERT INTO logs (socket) VALUES ('Old'), ('Old')")
+
+        resp = await client.post("/api/settings/Old/rename", json={"new_socket": "New"})
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["socket"] == "New"
+        assert data["url_match"] == "/ws/old"
+        assert data["kind"] == "http"
+        assert data["method"] == "POST"
+        assert data["enabled"] is True
+
+        settings = (await client.get("/api/settings")).json()
+        assert [s["socket"] for s in settings] == ["New"]
+        scenarios = (await client.get("/api/scenarios")).json()
+        assert len(scenarios) == 1
+        assert scenarios[0]["socket"] == "New"
+        assert scenarios[0]["rules_count"] == 1
+        detail = (await client.get(f"/api/scenarios/{scenario['id']}")).json()
+        assert detail["rules"][0]["match_key"] == "a"
+        messages = (await client.get("/api/messages")).json()
+        assert [m["socket"] for m in messages] == ["New"]
+        logs = (await client.get("/api/logs")).json()
+        assert len(logs) == 2
+        assert all(log["socket"] == "New" for log in logs)
+        # Старое имя больше не существует.
+        assert (await client.put("/api/settings/Old", json={"enabled": False})).status_code == 404
+
+    async def test_rename_duplicate_409(self, client):
+        await create_target(client, "A", "/a")
+        await create_target(client, "B", "/b")
+        resp = await client.post("/api/settings/A/rename", json={"new_socket": "B"})
+        assert resp.status_code == 409
+        # Исходная цель не пострадала.
+        sockets = {s["socket"] for s in (await client.get("/api/settings")).json()}
+        assert sockets == {"A", "B"}
+
+    async def test_rename_missing_404(self, client):
+        resp = await client.post("/api/settings/Nope/rename", json={"new_socket": "X"})
+        assert resp.status_code == 404
+
+    async def test_rename_empty_422(self, client):
+        """Пустое имя и имя из одних пробелов (trim) → 422."""
+        await create_target(client, "A", "/a")
+        for bad in ("", "   "):
+            resp = await client.post("/api/settings/A/rename", json={"new_socket": bad})
+            assert resp.status_code == 422, bad
+        assert (await client.get("/api/settings")).json()[0]["socket"] == "A"
+
+    async def test_rename_same_name_noop(self, client):
+        """Переименование в то же имя — идемпотентный no-op: 200, без изменений.
+
+        Каскад не выполняется (crud.rename_setting пропускает UPDATE), данные
+        scenarios/messages/logs остаются на месте.
+        """
+        await create_target(client, "Same", "/same")
+        await create_scenario(client, "Same", "S", [])
+        db = await database.get_db()
+        await db.execute("INSERT INTO logs (socket) VALUES ('Same')")
+        for name in ("Same", "  Same  "):
+            resp = await client.post("/api/settings/Same/rename", json={"new_socket": name})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["socket"] == "Same"
+        assert len((await client.get("/api/scenarios")).json()) == 1
+        assert len((await client.get("/api/logs")).json()) == 1
+
+    async def test_rename_trims_new_name(self, client):
+        await create_target(client, "A", "/a")
+        resp = await client.post("/api/settings/A/rename", json={"new_socket": "  B  "})
+        assert resp.status_code == 200
+        assert resp.json()["socket"] == "B"
+
+    async def test_rename_slashes_both_directions(self, client):
+        """Регрессия :path-конвертера: имена со слэшами в обе стороны.
+
+        Путь закодирован ровно так, как это делает фронтенд через
+        encodeURIComponent (uvicorn декодирует %2F до роутинга).
+        """
+        await create_target(client, "plain", "/ws")
+        resp = await client.post(
+            "/api/settings/plain/rename",
+            json={"new_socket": "/api/v1/miners/dashboard_ws"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["socket"] == "/api/v1/miners/dashboard_ws"
+        resp = await client.post(
+            "/api/settings/%2Fapi%2Fv1%2Fminers%2Fdashboard_ws/rename",
+            json={"new_socket": "plain-again"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["socket"] == "plain-again"
+
+    async def test_rename_missing_target_empty_name_404(self, client):
+        """Приоритет проверок: 404 (нет цели) раньше 422 (пустое имя) —
+        тот же порядок, что в секциях."""
+        resp = await client.post("/api/settings/Nope/rename", json={"new_socket": "  "})
+        assert resp.status_code == 404
+
+    async def test_rename_preserves_section(self, client):
+        """Привязка к секции (settings.section_id) переживает переименование."""
+        section = (await client.post("/api/sections", json={"name": "Sec"})).json()
+        await create_target(client, "A", "/a")
+        await client.put("/api/settings/A", json={"section_id": section["id"]})
+        resp = await client.post("/api/settings/A/rename", json={"new_socket": "B"})
+        assert resp.status_code == 200
+        assert resp.json()["section_id"] == section["id"]
+
+
+class TestSettingsRenameAuth:
+    """Переименование защищено общим middleware /api (в exempt-список НЕ входит).
+
+    Паттерн monkeypatch из test_scenarios.py (TestScenarioAuth).
+    """
+
+    @pytest_asyncio.fixture
+    async def auth_client(self):
+        import app.main as main_mod
+
+        original_api_token = main_mod.API_TOKEN
+        main_mod.API_TOKEN = "test-secret-token"
+        try:
+            transport = httpx.ASGITransport(app=main_mod.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                yield c
+        finally:
+            main_mod.API_TOKEN = original_api_token
+
+    async def test_rename_no_token_401(self, auth_client):
+        resp = await auth_client.post("/api/settings/A/rename", json={"new_socket": "B"})
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "unauthorized"}
+
+    async def test_rename_correct_token_200(self, auth_client):
+        db = await database.get_db()
+        await db.execute("INSERT INTO settings (socket, url_match) VALUES ('A', '/a')")
+        resp = await auth_client.post(
+            "/api/settings/A/rename",
+            json={"new_socket": "B"},
+            headers={"Authorization": "Bearer test-secret-token"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["socket"] == "B"
 
 
 # --------------------------------------------------------------------------

@@ -42,6 +42,16 @@ class SettingUpdate(BaseModel):
     section_id: int | None = None
 
 
+class SettingRename(BaseModel):
+    """Переименование цели: новое значение PK settings.socket.
+
+    Отдельная модель, а не поле SettingUpdate: смена PK — каскадная операция
+    (миграция 004), а не частичный патч строки.
+    """
+
+    new_socket: str
+
+
 class LogIn(BaseModel):
     """Запись, которую пушит аддон mitmproxy."""
 
@@ -125,6 +135,10 @@ class ScenarioIn(BaseModel):
     description: str = ""
     socket: str
     rules: list[ScenarioRuleIn] = []
+    # Три состояния: поле отсутствует → не менять привязку; null → снять;
+    # int → привязать (по аналогии с SettingUpdate.section_id). Реализуемо
+    # ТОЛЬКО через exclude_unset — whole-document контракт (ADR-006) не ломается.
+    section_id: int | None = None
 
 
 class ScenarioRuleOut(BaseModel):
@@ -153,6 +167,8 @@ class ScenarioDetail(BaseModel):
     status: ScenarioStatus
     # базовый сценарий цели — контейнер мигрированных standalone-правил (миграция 003)
     is_base: bool = False
+    # секция сценария; None = виртуальная группа «Без секции» (миграция 005)
+    section_id: int | None = None
     created_at: str
     updated_at: str
     rules: list[ScenarioRuleOut]
@@ -167,6 +183,7 @@ class ScenarioListItem(BaseModel):
     socket: str
     status: ScenarioStatus
     is_base: bool = False
+    section_id: int | None = None
     rules_count: int
     created_at: str
     updated_at: str
@@ -206,6 +223,44 @@ class SectionReorder(BaseModel):
 
 class SectionDeleteResult(BaseModel):
     """Результат удаления секции: released — число освобождённых целей (PD-03)."""
+
+    ok: bool
+    released: int
+
+
+# --------------------------------------------------------------------------
+# Секции сценариев (группировка по аналогии с секциями целей, миграция 005)
+# --------------------------------------------------------------------------
+class ScenarioSection(BaseModel):
+    """Секция — именованная группа сценариев. Не влияет на перехват."""
+
+    id: int
+    name: str
+    order_index: int
+    created_at: str
+
+
+class ScenarioSectionCreate(BaseModel):
+    """Запрос создания секции сценариев. Валидация имени — в
+    crud.validate_section_name (строковый detail, как у секций целей)."""
+
+    name: str
+
+
+class ScenarioSectionRename(BaseModel):
+    """Запрос переименования секции сценариев. Привязка сценариев сохраняется."""
+
+    name: str
+
+
+class ScenarioSectionReorder(BaseModel):
+    """Полный список id всех секций сценариев в новом порядке."""
+
+    order: list[int]
+
+
+class ScenarioSectionDeleteResult(BaseModel):
+    """Результат удаления секции: released — число освобождённых сценариев."""
 
     ok: bool
     released: int

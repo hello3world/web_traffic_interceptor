@@ -345,8 +345,7 @@ class TestRulesEngineStructures:
         assert grouped["WS1"]["response"]["set_keys"]["count"] == 42
         assert isinstance(grouped["WS1"]["response"]["set_keys"]["count"], int)
         assert grouped["WS1"]["response"]["set_keys"]["ratio"] == 3.14
-        assert isinstance(grouped["WS1"]["response"]
-                          ["set_keys"]["ratio"], float)
+        assert isinstance(grouped["WS1"]["response"]["set_keys"]["ratio"], float)
 
     async def test_json_value_cast(self, client):
         """JSON-значение парсится в объект."""
@@ -361,8 +360,7 @@ class TestRulesEngineStructures:
         )
 
         grouped = (await client.get("/api/internal/rules")).json()
-        assert grouped["WS1"]["response"]["set_keys"]["config"] == {
-            "level": 5, "mode": "auto"}
+        assert grouped["WS1"]["response"]["set_keys"]["config"] == {"level": 5, "mode": "auto"}
 
     async def test_replace_value_rules(self, client):
         """replace_value: замена конкретных значений."""

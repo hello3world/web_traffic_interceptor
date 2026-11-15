@@ -170,8 +170,7 @@ class TestMigration003Fidelity:
             "SELECT * FROM scenario_rules WHERE scenario_id = $1 ORDER BY order_index",
             base["id"],
         )
-        assert [r["id"] for r in rows] != [
-            first, second, third]  # строки пересозданы
+        assert [r["id"] for r in rows] != [first, second, third]  # строки пересозданы
         assert len(rows) == 3
         # Порядок легаси-id сохранён в order_index (0-based).
         assert [r["order_index"] for r in rows] == [0, 1, 2]
@@ -365,11 +364,18 @@ class TestMigrationsAppendOnly:
                 assert digest == _FROZEN_HASHES[version], f"миграция {version} изменена"
 
     async def test_registry_versions_and_names(self):
-        """Реестр: версии 1/2/3 с каноническими именами, по одной строке."""
+        """Реестр: версии 1/2/3/4/5 с каноническими именами, по одной строке.
+
+        Список расширяется при добавлении миграций (append-only, И-14):
+        004 — каскадное переименование целей (target_rename_cascade);
+        005 — секции сценариев (scenario_sections).
+        """
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
         assert [(r["version"], r["name"]) for r in rows] == [
             (1, "scenarios"),
             (2, "sections"),
             (3, "rules_to_scenarios"),
+            (4, "target_rename_cascade"),
+            (5, "scenario_sections"),
         ]

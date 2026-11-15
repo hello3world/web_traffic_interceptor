@@ -28,6 +28,7 @@ import {
   hasTrafficForSocket,
   ruleBadgeState,
   templateMessageOptions,
+  ruleFormDraft,
 } from "./rulesCore.js";
 
 // --------------------------------------------------------------------------
@@ -260,4 +261,116 @@ test("templateMessageOptions lists target templates first, then unassigned", () 
   const snapshot = JSON.stringify(messages);
   templateMessageOptions(messages, "ws/a");
   assert.equal(JSON.stringify(messages), snapshot);
+});
+
+// ==========================================================================
+// ruleFormDraft — коммит незакоммиченной формы правила при сохранении сценария
+// ==========================================================================
+// РЕГРЕССИЯ (2.0.1): «💾 Сохранить» сериализовал только editor.rules, а форма
+// добавления/правки коммитила payload лишь по своему submit — заполненная форма
+// молча терялась, тост «сохранено» появлялся без правила. Теперь persistScenario
+// прогоняет открытую форму через ruleFormDraft ДО сериализации: валидная форма
+// коммитится, невалидная блокирует сохранение, нетронутая игнорируется.
+test("ruleFormDraft commits a valid filled form (add and edit parity with submit)", () => {
+  // set_body: валидный JSON → payload формата ruleForm (value_type json, trim).
+  const body = ruleFormDraft(
+    { rule_type: "set_body", direction: "response", body_value: '  {"status":"online"}  ' },
+    { socket: "ws/a" },
+  );
+  assert.equal(body.status, "ok");
+  assert.deepEqual(body.payload, {
+    socket: "ws/a", rule_type: "set_body", match_key: null, match_value: null,
+    new_value: '{"status":"online"}', value_type: "json", direction: "response", enabled: true,
+  });
+
+  // set_key / set_path → match_key; replace_value → match_value (паритет submit).
+  for (const [rt, keyField] of [["set_key", "match_key"], ["set_path", "match_key"], ["replace_value", "match_value"]]) {
+    const res = ruleFormDraft({ rule_type: rt, match: " status ", new_value: "online", value_type: "number", direction: "request" });
+    assert.equal(res.status, "ok");
+    assert.equal(res.payload.rule_type, rt);
+    assert.equal(res.payload[keyField], "status");
+    assert.equal(res.payload[keyField === "match_key" ? "match_value" : "match_key"], null);
+    assert.equal(res.payload.new_value, "online");
+    assert.equal(res.payload.value_type, "number");
+    assert.equal(res.payload.direction, "request");
+    assert.equal(res.payload.enabled, true);
+  }
+
+  // Форма правки выключенного правила не включает его (keepEnabled паритет).
+  const edit = ruleFormDraft({ rule_type: "set_key", match: "status", new_value: "off" }, { enabled: false });
+  assert.equal(edit.status, "ok");
+  assert.equal(edit.payload.enabled, false);
+
+  // Дефолты: direction → response, value_type → string, socket → "".
+  const def = ruleFormDraft({ rule_type: "set_key", match: "k", new_value: "v" });
+  assert.equal(def.payload.direction, "response");
+  assert.equal(def.payload.value_type, "string");
+  assert.equal(def.payload.socket, "");
+
+  // new_value НЕ тримится (паритет submit), пробел — допустимое значение.
+  const ws = ruleFormDraft({ rule_type: "set_key", match: "k", new_value: " " });
+  assert.equal(ws.status, "ok");
+  assert.equal(ws.payload.new_value, " ");
+
+  // Вход не мутируется.
+  const fields = { rule_type: "set_key", match: "k", new_value: "v" };
+  const snap = JSON.stringify(fields);
+  ruleFormDraft(fields);
+  assert.equal(JSON.stringify(fields), snap);
+});
+
+test("ruleFormDraft blocks a filled-but-invalid form instead of losing it", () => {
+  // Битый JSON тела → invalid badJson с текстом ошибки (сохранение блокируется).
+  const bad = ruleFormDraft({ rule_type: "set_body", body_value: "{oops" });
+  assert.equal(bad.status, "invalid");
+  assert.equal(bad.error, "badJson");
+  assert.equal(typeof bad.err, "string");
+  assert.ok(bad.err.length > 0);
+  assert.equal(bad.payload, undefined);
+
+  // Пустое обязательное тело при заполненном (скрытом) match — тоже invalid:
+  // введённые пользователем данные не должны молча исчезать.
+  assert.deepEqual(
+    ruleFormDraft({ rule_type: "set_body", match: "stale", body_value: "   " }),
+    { status: "invalid", error: "fillFields" },
+  );
+  // set_key/set_path/replace_value без match или без new_value → fillFields.
+  assert.deepEqual(ruleFormDraft({ rule_type: "set_key", match: "", new_value: "v" }), { status: "invalid", error: "fillFields" });
+  assert.deepEqual(ruleFormDraft({ rule_type: "set_path", match: "a.b", new_value: "" }), { status: "invalid", error: "fillFields" });
+  assert.deepEqual(ruleFormDraft({ rule_type: "replace_value", match: "  ", new_value: "v" }), { status: "invalid", error: "fillFields" });
+});
+
+test("ruleFormDraft ignores an untouched empty add form", () => {
+  // Все поля ввода пусты (дефолтное состояние формы добавления) → empty.
+  assert.deepEqual(
+    ruleFormDraft({ rule_type: "set_body", direction: "response", value_type: "string", match: "", new_value: "", body_value: "" }),
+    { status: "empty" },
+  );
+  // whitespace-only поля считаются нетронутыми.
+  assert.deepEqual(ruleFormDraft({ match: "  ", new_value: "", body_value: "\n" }), { status: "empty" });
+  // Одни селекты (тип/направление/тип значения) правило не задают.
+  assert.deepEqual(ruleFormDraft({ rule_type: "set_key", direction: "request", value_type: "json" }), { status: "empty" });
+  // Пустой/отсутствующий вход не бросает.
+  assert.deepEqual(ruleFormDraft({}), { status: "empty" });
+  assert.deepEqual(ruleFormDraft(null), { status: "empty" });
+  assert.deepEqual(ruleFormDraft(undefined), { status: "empty" });
+});
+
+// --------------------------------------------------------------------------
+// Wiring-регрессия: persistScenario ОБЯЗАН коммитить открытую форму правила до
+// сериализации editor.rules (сам баг 2.0.1 — отсутствие этого шага). Сценарный
+// модуль DOM-зависим и в Node не импортируется, поэтому фиксируем вызов в
+// исходнике — паттерн source-проверки «ноль импортов» выше.
+// --------------------------------------------------------------------------
+test("persistScenario commits the open rule form BEFORE serializing the draft", () => {
+  const scen = readFileSync(fileURLToPath(new URL("./scenarios.js", import.meta.url)), "utf8");
+  const start = scen.indexOf("async function persistScenario()");
+  assert.notEqual(start, -1, "persistScenario обязан существовать");
+  const end = scen.indexOf("\nfunction ", start + 1);
+  const body = scen.slice(start, end === -1 ? scen.length : end);
+  const commitAt = body.indexOf("commitOpenRuleForm()");
+  const serializeAt = body.indexOf("rules: editor.rules.map");
+  assert.notEqual(commitAt, -1, "persistScenario обязан коммитить незакоммиченную форму правила");
+  assert.notEqual(serializeAt, -1, "сериализация editor.rules не найдена");
+  assert.ok(commitAt < serializeAt, "коммит формы обязан быть ДО сериализации payload");
 });

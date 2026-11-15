@@ -12,6 +12,9 @@ from .models import (
     MessageUpdate,
     ScenarioIn,
     ScenarioRuleIn,
+    ScenarioSectionCreate,
+    ScenarioSectionRename,
+    ScenarioSectionReorder,
     ScenarioStatus,
     SectionCreate,
     SectionRename,
@@ -124,6 +127,31 @@ async def update_setting(pool: asyncpg.Pool, socket: str, patch: SettingUpdate) 
         except asyncpg.ForeignKeyViolationError as exc:
             raise SectionNotFoundError() from exc
     row = await pool.fetchrow("SELECT * FROM settings WHERE socket = $1", socket)
+    return row_to_dict(row) if row else None
+
+
+async def rename_setting(pool: asyncpg.Pool, socket: str, new_socket: str) -> dict | None:
+    """Переименовать цель (PK settings.socket) одной транзакцией.
+
+    Каскад: scenarios.socket обновляется FK ON UPDATE CASCADE (миграция 004);
+    messages.socket и logs.socket FK не имеют — обновляются вручную здесь же,
+    чтобы шаблоны и история трафика не потеряли связь с целью. Перехват не
+    меняется: matcher матчит по url_match, а не по socket.
+
+    Переименование в то же имя — идемпотентный no-op: UPDATE не выполняется,
+    возвращается текущая строка. None — цель исчезла (гонка с удалением);
+    UniqueViolationError при дубле пробрасывается наверх (роутер маппит в 409).
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        if new_socket != socket:
+            await conn.execute(
+                "UPDATE settings SET socket = $1 WHERE socket = $2", new_socket, socket
+            )
+            await conn.execute(
+                "UPDATE messages SET socket = $1 WHERE socket = $2", new_socket, socket
+            )
+            await conn.execute("UPDATE logs SET socket = $1 WHERE socket = $2", new_socket, socket)
+        row = await conn.fetchrow("SELECT * FROM settings WHERE socket = $1", new_socket)
     return row_to_dict(row) if row else None
 
 
@@ -257,8 +285,7 @@ async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[
             raise SectionOrderInvalidError()
         await conn.execute("UPDATE sections SET order_index = -id - 1")
         await conn.executemany(
-            "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-                enumerate(order))
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
         )
     return await list_sections(pool)
 
@@ -275,8 +302,125 @@ async def _compact_order_index(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE sections SET order_index = -id - 1")
     # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
+    )
+
+
+# --------------------------------------------------------------------------
+# SCENARIO SECTIONS (секции сценариев: миграция 005, по образцу секций целей)
+# --------------------------------------------------------------------------
+# Валидация имени (validate_section_name), лимиты и исключения Section*Error
+# переиспользуются: контракт ошибок идентичен секциям целей (422/409/404,
+# строковый detail). Отличаются только таблица и имена UNIQUE-индексов.
+_SCENARIO_SECTION_NAME_INDEX = "uq_scenario_sections_name_lower"
+_SCENARIO_SECTION_ORDER_INDEX = "uq_scenario_sections_order"
+
+
+async def list_scenario_sections(pool: asyncpg.Pool) -> list[dict]:
+    """Список секций сценариев: ORDER BY order_index, id."""
+    rows = await pool.fetch("SELECT * FROM scenario_sections ORDER BY order_index, id")
+    return [row_to_dict(r) for r in rows]
+
+
+async def create_scenario_section(pool: asyncpg.Pool, payload: ScenarioSectionCreate) -> dict:
+    """Создать секцию сценариев в конце списка. Возвращает созданную строку."""
+    name = validate_section_name(payload.name)
+    for attempt in range(_SECTION_INSERT_ATTEMPTS):
+        try:
+            row = await pool.fetchrow(
+                """INSERT INTO scenario_sections (name, order_index)
+                   VALUES ($1, COALESCE((SELECT MAX(order_index) FROM scenario_sections), -1) + 1)
+                   RETURNING *""",
+                name,
+            )
+        except asyncpg.UniqueViolationError as exc:
+            if exc.constraint_name == _SCENARIO_SECTION_NAME_INDEX:
+                raise SectionNameConflictError() from exc
+            if (
+                exc.constraint_name == _SCENARIO_SECTION_ORDER_INDEX
+                and attempt + 1 < _SECTION_INSERT_ATTEMPTS
+            ):
+                # Гонка: параллельный create занял тот же order_index.
+                continue
+            raise
+        assert row is not None
+        return row_to_dict(row)
+    raise SectionNameInvalidError()  # недостижимо при _SECTION_INSERT_ATTEMPTS >= 1
+
+
+async def rename_scenario_section(
+    pool: asyncpg.Pool, section_id: int, payload: ScenarioSectionRename
+) -> dict:
+    """Переименовать секцию сценариев. Поднимает SectionNotFoundError / SectionName*Error."""
+    name = await pool.fetchval("SELECT name FROM scenario_sections WHERE id = $1", section_id)
+    if name is None:
+        raise SectionNotFoundError()
+    new_name = validate_section_name(payload.name)
+    try:
+        row = await pool.fetchrow(
+            "UPDATE scenario_sections SET name = $1 WHERE id = $2 RETURNING *",
+            new_name,
+            section_id,
+        )
+    except asyncpg.UniqueViolationError as exc:
+        raise SectionNameConflictError() from exc
+    assert row is not None
+    return row_to_dict(row)
+
+
+async def delete_scenario_section(pool: asyncpg.Pool, section_id: int) -> int:
+    """Удалить секцию одной транзакцией; возвращает число освобождённых сценариев.
+
+    Сценарии НЕ удаляются: FK scenarios.section_id ON DELETE SET NULL снимает
+    привязку (миграция 005). Поднимает SectionNotFoundError, если секции нет.
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        released = await conn.fetchval(
+            "SELECT COUNT(*) FROM scenarios WHERE section_id = $1", section_id
+        )
+        result = await conn.execute("DELETE FROM scenario_sections WHERE id = $1", section_id)
+        if int(result.split()[-1]) == 0:
+            raise SectionNotFoundError()  # → rollback, COUNT не «протекает»
+        await _compact_scenario_section_order(conn)
+    return int(released)
+
+
+async def reorder_scenario_sections(
+    pool: asyncpg.Pool, payload: ScenarioSectionReorder
+) -> list[dict]:
+    """Присвоить order_index по переданному списку одной транзакцией.
+
+    Возвращает полный список секций в новом порядке. Поднимает
+    SectionOrderInvalidError, если order не является перестановкой id.
+    """
+    order = payload.order
+    if len(order) > _SECTION_ORDER_MAX:
+        raise SectionOrderInvalidError()
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch("SELECT id FROM scenario_sections")
+        ids = {r["id"] for r in rows}
+        if len(order) != len(ids) or set(order) != ids:
+            # Дубли, чужой id, неполное покрытие; [] при 0 секций — валидно.
+            raise SectionOrderInvalidError()
+        await conn.execute("UPDATE scenario_sections SET order_index = -id - 1")
+        await conn.executemany(
+            "UPDATE scenario_sections SET order_index = $1 WHERE id = $2",
+            list(enumerate(order)),
+        )
+    return await list_scenario_sections(pool)
+
+
+async def _compact_scenario_section_order(conn: asyncpg.Connection) -> None:
+    """Перенумеровать order_index в 0..N-1 по текущему порядку (двухфазно)."""
+    rows = await conn.fetch("SELECT id FROM scenario_sections ORDER BY order_index, id")
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return
+    # Фаза 1: отрицательная область, заведомо свободная от UNIQUE-коллизий.
+    await conn.execute("UPDATE scenario_sections SET order_index = -id - 1")
+    # Фаза 2: целевые значения ≥ 0 и уникальны.
+    await conn.executemany(
+        "UPDATE scenario_sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -319,25 +463,29 @@ async def create_scenario(pool: asyncpg.Pool, scenario: ScenarioIn) -> dict:
     Новый сценарий всегда status='inactive'. Маппинг исключений (ARCH-002):
     UniqueViolationError → ScenarioNameConflictError (409),
     ForeignKeyViolationError → ScenarioTargetMissingError (422, гонка: цель
-    удалена между проверкой и записью). Возвращает созданный сценарий
-    с правилами.
+    удалена между проверкой и записью) либо SectionNotFoundError (422,
+    section_id ссылается на несуществующую секцию сценариев). Возвращает
+    созданный сценарий с правилами.
     """
     if not await _target_exists(pool, scenario.socket):
         raise ScenarioTargetMissingError()
     try:
         async with pool.acquire() as conn, conn.transaction():
             new_id = await conn.fetchval(
-                """INSERT INTO scenarios (name, description, socket, status)
-                       VALUES ($1, $2, $3, 'inactive')
+                """INSERT INTO scenarios (name, description, socket, status, section_id)
+                       VALUES ($1, $2, $3, 'inactive', $4)
                        RETURNING id""",
                 scenario.name,
                 scenario.description,
                 scenario.socket,
+                scenario.section_id,
             )
             await _insert_scenario_rules(conn, new_id, scenario.rules)
     except asyncpg.UniqueViolationError as exc:
         raise ScenarioNameConflictError() from exc
     except asyncpg.ForeignKeyViolationError as exc:
+        if exc.constraint_name == "scenarios_section_id_fkey":
+            raise SectionNotFoundError() from exc
         # Гонка: цель удалена между предварительной проверкой и INSERT.
         raise ScenarioTargetMissingError() from exc
     result = await get_scenario(pool, new_id)
@@ -380,21 +528,24 @@ async def update_scenario(
     новых; status НЕ меняется (активация — отдельная операция). Диагностика
     матчей (match_count/last_match_at) переживает пересоздание правил:
     снимок до DELETE восстанавливается после INSERT по идентичности правила
-    (_restore_rule_counters). Возвращает None, если сценария с таким id нет.
-    Маппинг исключений — как у create_scenario (ARCH-002).
+    (_restore_rule_counters). section_id — три состояния через exclude_unset:
+    поля нет в payload → привязка не меняется; null → снять; int → привязать
+    (whole-document контракт ADR-006 для rules не ломается). Возвращает None,
+    если сценария с таким id нет. Маппинг исключений — как у create_scenario.
     """
     if not await _target_exists(pool, scenario.socket):
         raise ScenarioTargetMissingError()
     try:
         async with pool.acquire() as conn, conn.transaction():
+            fields = scenario.model_dump(exclude_unset=True)
+            assignments = "name = $1, description = $2, socket = $3, updated_at = NOW()"
+            values: list = [scenario.name, scenario.description, scenario.socket]
+            if "section_id" in fields:
+                values.append(scenario.section_id)
+                assignments += f", section_id = ${len(values)}"
             updated = await conn.execute(
-                """UPDATE scenarios
-                       SET name = $1, description = $2, socket = $3,
-                           updated_at = NOW()
-                       WHERE id = $4""",
-                scenario.name,
-                scenario.description,
-                scenario.socket,
+                f"UPDATE scenarios SET {assignments} WHERE id = ${len(values) + 1}",
+                *values,
                 scenario_id,
             )
             if int(updated.split()[-1]) == 0:
@@ -418,6 +569,8 @@ async def update_scenario(
     except asyncpg.UniqueViolationError as exc:
         raise ScenarioNameConflictError() from exc
     except asyncpg.ForeignKeyViolationError as exc:
+        if exc.constraint_name == "scenarios_section_id_fkey":
+            raise SectionNotFoundError() from exc
         # Гонка: цель удалена между предварительной проверкой и UPDATE.
         raise ScenarioTargetMissingError() from exc
     result = await get_scenario(pool, scenario_id)
@@ -450,8 +603,7 @@ async def _restore_rule_counters(
     )
     restored: set[tuple] = set()
     for row in rows:
-        key = (row["rule_type"], row["match_key"],
-               row["match_value"], row["direction"])
+        key = (row["rule_type"], row["match_key"], row["match_value"], row["direction"])
         if key in restored or key not in by_key:
             continue
         restored.add(key)
@@ -765,8 +917,7 @@ async def generate_path_rules(
         for path, new_val in edited.items():
             if not all_fields and path in raw and raw[path] == new_val:
                 continue  # не менялось (режим «только изменённые»)
-            entries.append((path, _to_new_value(
-                new_val), _infer_type(new_val)))
+            entries.append((path, _to_new_value(new_val), _infer_type(new_val)))
 
     created: list[dict] = []
     async with pool.acquire() as conn, conn.transaction():

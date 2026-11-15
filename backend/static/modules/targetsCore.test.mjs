@@ -38,6 +38,9 @@ import {
   validateSectionName,
   sectionErrorKey,
   moveErrorKey,
+  validateTargetName,
+  targetRenameErrorKey,
+  remapTargetRefs,
   normSectionId,
   movedOrder,
   groupTargetsBySection,
@@ -837,4 +840,141 @@ test("countScenariosOf counts scenarios of the given targets", () => {
   countScenariosOf(scenarios, sockets);
   assert.equal(JSON.stringify(scenarios), snapshot);
   assert.deepEqual(sockets, ["ws/a", "ws/b"]);
+});
+
+// ==========================================================================
+// Переименование целей — validateTargetName (зеркало серверного trim+непустое)
+// ==========================================================================
+test("validateTargetName trims and rejects empty names", () => {
+  // Успех: имя всегда TRIMMED, errorKey === null.
+  assert.deepEqual(validateTargetName("  New Name  "), { name: "New Name", errorKey: null });
+  // Имена со слэшами валидны: socket — PK, а не URL-сегмент (миграция 004).
+  assert.deepEqual(validateTargetName("/api/v1/miners/dashboard_ws"),
+    { name: "/api/v1/miners/dashboard_ws", errorKey: null });
+  // Пустое и пробельное имя → ключ ошибки (сервер вернул бы 422).
+  for (const bad of ["", "   ", "\t\n"])
+    assert.deepEqual(validateTargetName(bad), { name: "", errorKey: "targets.rename.errEmptyName" });
+  // null/undefined не бросают — тот же приём, что в validateSectionName.
+  for (const bad of [null, undefined])
+    assert.deepEqual(validateTargetName(bad), { name: "", errorKey: "targets.rename.errEmptyName" });
+  // Лимита длины у socket НЕТ (в отличие от SECTION_NAME_MAX у секций).
+  const long = "x".repeat(500);
+  assert.deepEqual(validateTargetName(long), { name: long, errorKey: null });
+});
+
+// ==========================================================================
+// Переименование целей — targetRenameErrorKey (классификация по статусу)
+// ==========================================================================
+test("targetRenameErrorKey maps rename failures to i18n keys", () => {
+  // POST /api/settings/{socket}/rename различает три отказа (routers/settings.py):
+  // 409 — имя занято, 422 — пустое имя, 404 — цель исчезла.
+  assert.equal(targetRenameErrorKey(409), "targets.rename.errDuplicate");
+  assert.equal(targetRenameErrorKey(422), "targets.rename.errEmptyName");
+  assert.equal(targetRenameErrorKey(404), "targets.rename.errGone");
+
+  // Прочие статусы (сеть / 500) → null: вызывающий код показывает e.message.
+  for (const status of [undefined, null, 0, 400, 401, 403, 418, 500, 502, NaN]) {
+    assert.equal(targetRenameErrorKey(status), null, `status ${String(status)}`);
+  }
+
+  // Вход — ТОЛЬКО статус; message намеренно рассогласован.
+  assert.equal(targetRenameErrorKey.length, 1);
+  assert.equal(targetRenameErrorKey(apiError(409, "500 boom").status), "targets.rename.errDuplicate");
+
+  // Отдельный классификатор (принцип Р-46): 404 у переименования значит
+  // «цель исчезла», а у секций ключа для 404 нет вовсе.
+  assert.equal(sectionErrorKey(404), null);
+  assert.notEqual(targetRenameErrorKey(404), moveErrorKey(404));
+
+  // ВСЕ ключи фичи существуют в словаре в ОБОИХ языках (NFR-5): иначе t()
+  // вернул бы сам ключ и пользователь увидел бы «targets.rename.…».
+  const keys = [
+    "targets.renameTitle",
+    "targets.rename.saveTitle",
+    "targets.rename.cancelTitle",
+    "targets.rename.renamed",
+    "targets.rename.errEmptyName",
+    "targets.rename.errDuplicate",
+    "targets.rename.errGone",
+    "targets.rename.inputAria",
+  ];
+  for (const key of keys) {
+    const occurrences = I18N_SOURCE.split(`"${key}":`).length - 1;
+    assert.equal(occurrences, 2, `${key} обязан быть и в ru, и в en`);
+  }
+});
+
+// ==========================================================================
+// Переименование целей — remapTargetRefs: перенос локальных ссылок на новый PK
+// ==========================================================================
+test("remapTargetRefs moves all local references to the new socket", () => {
+  const logs = [
+    { id: 1, socket: "Old", url: "/ws" },
+    { id: 2, socket: "Other", url: "/other" },
+    { id: 3, socket: "Old", url: "/ws2" },
+  ];
+  const refs = {
+    scenFilter: "Old",
+    trafficFilter: "Old",
+    selection: new Set(["Old", "Other"]),
+    drafts: { Old: { url_match: "/draft" }, Other: { method: "GET" } },
+    logs,
+  };
+  const snapshot = JSON.stringify({ ...refs, selection: [...refs.selection], logs });
+
+  const out = remapTargetRefs(refs, "Old", "New");
+
+  // Фильтры обеих вкладок перенесены.
+  assert.equal(out.scenFilter, "New");
+  assert.equal(out.trafficFilter, "New");
+  // Мультивыбор: Old → New, чужие не тронуты, дублей нет.
+  assert.deepEqual([...out.selection].sort(), ["New", "Other"]);
+  // Черновики inline-правки переехали вместе с целью (И-9: не теряются).
+  assert.deepEqual(out.drafts, { New: { url_match: "/draft" }, Other: { method: "GET" } });
+  // Записи трафика: socket заменён, остальные поля сохранены.
+  assert.deepEqual(out.logs.map((l) => l.socket), ["New", "Other", "New"]);
+  assert.equal(out.logs[0].url, "/ws");
+  assert.equal(out.logs[2].id, 3);
+
+  // Входы НЕ мутируются (ND-п.21): новые Set/объект/массивы.
+  assert.equal(JSON.stringify({ ...refs, selection: [...refs.selection], logs }), snapshot);
+  assert.notEqual(out.selection, refs.selection);
+  assert.notEqual(out.drafts, refs.drafts);
+  assert.notEqual(out.logs, refs.logs);
+  assert.notEqual(out.logs[0], logs[0]);
+  // Запись чужой цели — та же ссылка (копируется только затронутая).
+  assert.equal(out.logs[1], logs[1]);
+});
+
+test("remapTargetRefs handles no-op, empty refs and unrelated sockets", () => {
+  // То же имя — естественный no-op: подстановка тождественна.
+  const same = remapTargetRefs(
+    { scenFilter: "A", trafficFilter: "", selection: new Set(["A"]), drafts: { A: {} }, logs: [{ socket: "A" }] },
+    "A", "A");
+  assert.equal(same.scenFilter, "A");
+  assert.deepEqual([...same.selection], ["A"]);
+  assert.deepEqual(same.drafts, { A: {} });
+  assert.deepEqual(same.logs.map((l) => l.socket), ["A"]);
+
+  // Пустые/отсутствующие входы не бросают; фильтры по умолчанию "".
+  const empty = remapTargetRefs({}, "A", "B");
+  assert.equal(empty.scenFilter, "");
+  assert.equal(empty.trafficFilter, "");
+  assert.equal(empty.selection.size, 0);
+  assert.deepEqual(empty.drafts, {});
+  assert.deepEqual(empty.logs, []);
+  const nil = remapTargetRefs(null, "A", "B");
+  assert.equal(nil.scenFilter, "");
+
+  // Чужие ссылки не трогаются: фильтр по другой цели остаётся.
+  const other = remapTargetRefs({ scenFilter: "Other", trafficFilter: "Other" }, "A", "B");
+  assert.equal(other.scenFilter, "Other");
+  assert.equal(other.trafficFilter, "Other");
+
+  // Записи без socket (null/undefined) не ломают перенос.
+  const mixed = remapTargetRefs({ logs: [null, undefined, { id: 9 }, { socket: "A" }] }, "A", "B");
+  assert.equal(mixed.logs[0], null);
+  assert.equal(mixed.logs[1], undefined);
+  assert.deepEqual(mixed.logs[2], { id: 9 });
+  assert.equal(mixed.logs[3].socket, "B");
 });

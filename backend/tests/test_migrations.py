@@ -63,10 +63,12 @@ class TestMigrationIdempotency:
         дублирует записи в schema_migrations.
 
         ОБНОВЛЕНО в TASK-002 (К-3, PY-п.29): в MIGRATIONS добавлена версия 2
-        ``sections``; при консолидации подмены — версия 3 ``rules_to_scenarios``.
+        ``sections``; при консолидации подмены — версия 3 ``rules_to_scenarios``;
+        при переименовании целей — версия 4 ``target_rename_cascade``;
+        при группировке сценариев — версия 5 ``scenario_sections``.
         Тест НЕ удалён и НЕ ослаблен: проверяется нормативное «множество
-        версий = {1, 2, 3}, дублей нет, каждая версия встречается ровно один
-        раз» плюс соответствие версий именам миграций.
+        версий = {1, 2, 3, 4, 5}, дублей нет, каждая версия встречается ровно
+        один раз» плюс соответствие версий именам миграций.
         """
         # fresh_db уже выполнил init_db() один раз; два вызова ниже —
         # повторные применения поверх существующей схемы.
@@ -76,16 +78,18 @@ class TestMigrationIdempotency:
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
         versions = [row["version"] for row in rows]
-        # Множество версий ровно {1, 2, 3}.
-        assert set(versions) == {1, 2, 3}
+        # Множество версий ровно {1, 2, 3, 4, 5}.
+        assert set(versions) == {1, 2, 3, 4, 5}
         # Дублей нет: каждая версия встречается ровно один раз.
         assert len(versions) == len(set(versions))
-        assert versions == [1, 2, 3]
+        assert versions == [1, 2, 3, 4, 5]
         # Имена миграций соответствуют версиям.
         assert {row["version"]: row["name"] for row in rows} == {
             1: "scenarios",
             2: "sections",
             3: "rules_to_scenarios",
+            4: "target_rename_cascade",
+            5: "scenario_sections",
         }
 
 
