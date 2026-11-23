@@ -25,6 +25,8 @@
 # Переменные окружения (необязательно):
 #   PROXY_PORT           порт прокси на хосте (по умолчанию 8887)
 #   MITM_CONTAINER       имя контейнера mitmproxy (по умолчанию wsi-mitmproxy)
+#   WSI_CA_FILE          путь к CA-сертификату (явный выбор; по умолчанию —
+#                        из контейнера, затем ~/.mitmproxy, затем ./mitmproxy-ca-cert.pem)
 #   WSI_CHROME_PROFILE   каталог профиля Chrome (по умолчанию ~/.wsi-chrome)
 #   CHROME               путь к бинарнику Chrome (если автоопределение не сработало)
 
@@ -41,13 +43,18 @@ CA_PEM="$(mktemp)"
 cleanup() { rm -f "$CA_PEM"; }
 trap cleanup EXIT
 
-if docker cp "${CONTAINER}:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem" "$CA_PEM" >/dev/null 2>&1; then
+if [ -n "${WSI_CA_FILE:-}" ]; then
+  cp "$WSI_CA_FILE" "$CA_PEM"   # явный выбор CA (например, ~/.mitmproxy для make proxy-host)
+elif docker cp "${CONTAINER}:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem" "$CA_PEM" >/dev/null 2>&1; then
   : # взяли CA прямо из контейнера — самый надёжный источник
+elif [ -f "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" ]; then
+  # контейнер не запущен: возможно, прокси работает на хосте (make proxy-host)
+  cp "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" "$CA_PEM"
 elif [ -f "./mitmproxy-ca-cert.pem" ]; then
   cp "./mitmproxy-ca-cert.pem" "$CA_PEM"
 else
-  echo "✗ Не удалось получить CA: контейнер '${CONTAINER}' не запущен и нет ./mitmproxy-ca-cert.pem" >&2
-  echo "  Запустите прокси:  docker compose up -d" >&2
+  echo "✗ Не удалось получить CA: контейнер '${CONTAINER}' не запущен, нет ~/.mitmproxy/mitmproxy-ca-cert.pem и ./mitmproxy-ca-cert.pem" >&2
+  echo "  Запустите прокси:  docker compose up -d   (или make proxy-host)" >&2
   exit 1
 fi
 

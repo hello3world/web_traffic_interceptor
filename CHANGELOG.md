@@ -14,6 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.2.2] - 2026-11-23
+
+### Added
+
+- **`make proxy-host` + `make browser-host` — run mitmproxy on the host
+  instead of the container.** Docker Desktop's VM cannot reach LAN subnets
+  routed behind the local gateway (e.g. a miner firmware UI on another VLAN):
+  the proxied browser hung on such targets while a direct connection worked.
+  `proxy-host` runs the same addon via `.venv` mitmdump against the Docker
+  backend (`127.0.0.1:8888`) on its own port **8889** (`HOST_PROXY_PORT`), so
+  it coexists with the container proxy (8887) and host routing applies — the
+  traffic stays interceptable. `browser-host` launches Chrome through it with
+  the host CA and a **separate profile** (`~/.wsi-chrome-host`) — a running
+  Chrome ignores `--proxy-server` of a second launch on the same profile, so
+  sharing `~/.wsi-chrome` silently kept traffic on the container proxy
+  (`launch-chrome.sh` gained `WSI_CA_FILE` and a `~/.mitmproxy` fallback).
+
 ## [2.2.1] - 2026-11-15
 
 ### Fixed

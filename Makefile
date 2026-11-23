@@ -5,7 +5,7 @@
 # Использование: make <target>
 # --------------------------------------------------------------------------
 
-.PHONY: up down build test test-js lint format typecheck logs browser help ca-cert
+.PHONY: up down build test test-js lint format typecheck logs browser browser-host proxy-host help ca-cert
 
 # Бинарники предпочитаем из .venv (ruff ставится бинарником; mypy/pytest
 # запускаем модулями через $(PY) — обёртки-шимы в .venv/bin могут иметь устаревший
@@ -29,6 +29,19 @@ build: ## Пересобрать и запустить контейнеры
 
 browser: ## Запустить Chrome через прокси (ОСНОВНОЙ СПОСОБ)
 	./launch-chrome.sh
+
+# Прокси на хосте вместо контейнера: нужно, когда цели живут в подсети, которую
+# Docker Desktop VM не маршрутизирует (например, UI майнера в другом VLAN).
+# Backend и PostgreSQL остаются в Docker. Слушает ОТДЕЛЬНЫЙ порт (по умолчанию
+# 8889), чтобы работать одновременно с контейнерным прокси (8887).
+proxy-host: ## Запустить mitmproxy на хосте, порт 8889 (цели в подсети, недоступной из Docker)
+	BACKEND_URL=http://127.0.0.1:$${UI_PORT:-8888} \
+	$(PY) -c "from mitmproxy.tools.main import mitmdump; mitmdump()" \
+		-s mitmproxy/addon.py --listen-host 127.0.0.1 --listen-port $${HOST_PROXY_PORT:-8889}
+
+browser-host: ## Chrome через прокси на хосте (порт 8889) — для целей в подсети, недоступной из Docker
+	PROXY_PORT=$${HOST_PROXY_PORT:-8889} WSI_CA_FILE=$$HOME/.mitmproxy/mitmproxy-ca-cert.pem \
+	WSI_CHROME_PROFILE=$$HOME/.wsi-chrome-host ./launch-chrome.sh
 
 logs: ## Логи контейнеров (follow)
 	docker compose logs -f
