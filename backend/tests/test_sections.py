@@ -224,8 +224,7 @@ class TestMigration002Objects:
                 index,
             )
             assert indexdef is not None, f"индекс {index} не создан"
-            assert "UNIQUE" in indexdef.upper(
-            ), f"индекс {index} не уникальный"
+            assert "UNIQUE" in indexdef.upper(), f"индекс {index} не уникальный"
 
         # Колонка settings.section_id: существует, nullable, тип integer.
         column = await conn.fetchrow(
@@ -270,8 +269,7 @@ class TestMigration002Registry:
 
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations WHERE version = 2")
-        assert len(
-            rows) == 1, "повторный init_db() продублировал запись о миграции 002"
+        assert len(rows) == 1, "повторный init_db() продублировал запись о миграции 002"
         assert rows[0]["name"] == "sections"
 
         # MIGRATIONS append-only: прежние версии при этом не пострадали (И-14).
@@ -386,8 +384,7 @@ class TestSettingsContractWithSectionId:
         by_socket = {row["socket"]: row for row in rows}
         for row in rows:
             assert "section_id" in row, f"у цели {row['socket']!r} нет ключа section_id"
-            assert row["section_id"] is None or isinstance(
-                row["section_id"], int)
+            assert row["section_id"] is None or isinstance(row["section_id"], int)
         assert by_socket["WS1"]["section_id"] is None, "непривязанная цель отдаёт null"
         assert by_socket["WS2"]["section_id"] == section_a, "привязанная цель отдаёт id секции"
 
@@ -463,8 +460,7 @@ class TestSettingsContractWithSectionId:
         body = await _put_setting(client, "WS1", {"unknown_field": 1, "enabled": True})
         assert body["enabled"] is True
 
-        updates = [q for q in recorded if q.lstrip(
-        ).upper().startswith("UPDATE SETTINGS")]
+        updates = [q for q in recorded if q.lstrip().upper().startswith("UPDATE SETTINGS")]
         assert updates, "динамический UPDATE settings не выполнялся"
         for query in updates:
             assert "unknown_field" not in query, f"имя неизвестного поля попало в SQL: {query}"
@@ -494,8 +490,7 @@ class TestSettingsContractWithSectionId:
 # Единственный живой источник словаря — backend/static/modules/i18n.js.
 # Мёртвый дубль backend/static/i18n.js не проверяется и не правится (долг Д-3):
 # добавление ключей туда создало бы третий источник истины.
-I18N_JS = pathlib.Path(__file__).resolve().parent.parent / \
-    "static" / "modules" / "i18n.js"
+I18N_JS = pathlib.Path(__file__).resolve().parent.parent / "static" / "modules" / "i18n.js"
 
 # 74 нормативных ключа фичи: 65 из 01 §11 (33 section + 26 mass + 6 sort)
 # плюс K1…K9 из 02 §13.2. Список ниже — спецификация: тест падает и при
@@ -669,9 +664,9 @@ def _malformed_placeholders(value: str) -> list[str]:
         if closed < 0:
             problems.append(rest[opened:])
             return problems
-        if not _PLACEHOLDER_NAME_RE.fullmatch(rest[opened + 1: closed]):
-            problems.append(rest[opened: closed + 1])
-        rest = rest[closed + 1:]
+        if not _PLACEHOLDER_NAME_RE.fullmatch(rest[opened + 1 : closed]):
+            problems.append(rest[opened : closed + 1])
+        rest = rest[closed + 1 :]
     if (stray := rest.find("}")) >= 0:
         problems.append(rest[stray:])
     return problems
@@ -704,22 +699,19 @@ class TestI18nKeyParity:
             "в нормативном списке ключей есть дубликаты"
         )
         for lang, dictionary in dicts:
-            missing = [
-                key for key in FEATURE_I18N_KEYS if key not in dictionary]
+            missing = [key for key in FEATURE_I18N_KEYS if key not in dictionary]
             assert not missing, f"в «{lang}» отсутствуют ключи фичи: {missing}"
 
         # (в) Значения всех нормативных ключей — непустые строки в обоих языках.
         for lang, dictionary in dicts:
-            empty = [
-                key for key in FEATURE_I18N_KEYS if not dictionary[key].strip()]
+            empty = [key for key in FEATURE_I18N_KEYS if not dictionary[key].strip()]
             assert not empty, f"в «{lang}» пустые значения у ключей: {empty}"
 
         # (г) Наборы плейсхолдеров идентичны в ru и en — для ВСЕХ ключей
         # словаря, а не только новых: t(key, params) подставляет один и тот же
         # набор параметров независимо от языка (PY-п.28, BR-21).
         mismatched = [
-            (key, sorted(_placeholders(ru[key])),
-             sorted(_placeholders(en[key])))
+            (key, sorted(_placeholders(ru[key])), sorted(_placeholders(en[key])))
             for key in sorted(set(ru) & set(en))
             if _placeholders(ru[key]) != _placeholders(en[key])
         ]
@@ -746,8 +738,7 @@ class TestI18nKeyParity:
             assert dictionary["targets.mass.moreNames"] == "+{k}", f"{lang}: moreNames"
             assert dictionary["targets.mass.namesMore"] == "{two} {more}", f"{lang}: namesMore"
             assert dictionary["targets.mass.namesTwo"] == "{a}, {b}", f"{lang}: namesTwo"
-            assert _placeholders(
-                dictionary["targets.mass.nameQuoted"]) == {"name"}
+            assert _placeholders(dictionary["targets.mass.nameQuoted"]) == {"name"}
         # Стиль речи (01 §11, 02 §13.4): «ёлочки» в RU, прямые кавычки в EN.
         assert ru["targets.mass.nameQuoted"] == "«{name}»"
         assert en["targets.mass.nameQuoted"] == '"{name}"'
@@ -1161,18 +1152,15 @@ class TestSectionOrderIndex:
         # не сработал, пропуск — что часть INSERT'ов потеряна, а 500 вместо 200
         # — что ретрай исчерпан (дефект crud.create_section, а не теста).
         assert len(rows) == _CONCURRENT_CREATE_COUNT, rows
-        assert sorted(indexes) == list(
-            range(_CONCURRENT_CREATE_COUNT)), indexes
-        assert len(
-            set(indexes)) == _CONCURRENT_CREATE_COUNT, f"дубли order_index: {indexes}"
+        assert sorted(indexes) == list(range(_CONCURRENT_CREATE_COUNT)), indexes
+        assert len(set(indexes)) == _CONCURRENT_CREATE_COUNT, f"дубли order_index: {indexes}"
         # Все 5 секций созданы (по именам), а не «4 созданы, одна потеряна».
         assert sorted(row["name"] for row in rows) == sorted(names)
 
         # HTTP-список согласован с БД: порядок и непрерывность видны клиенту
         # (FR-S-12, AC-22) без дополнительных запросов.
         listed = (await client.get("/api/sections")).json()
-        assert [s["order_index"]
-                for s in listed] == list(range(_CONCURRENT_CREATE_COUNT))
+        assert [s["order_index"] for s in listed] == list(range(_CONCURRENT_CREATE_COUNT))
         assert len({s["id"] for s in listed}) == _CONCURRENT_CREATE_COUNT
 
     async def test_delete_section_compacts_order(self, client):
@@ -1188,8 +1176,7 @@ class TestSectionOrderIndex:
         assert resp.json() == {"ok": True, "released": 0}
 
         rows = await _sections_in_order()
-        assert [row["id"] for row in rows] == [
-            first, third], "относительный порядок нарушен"
+        assert [row["id"] for row in rows] == [first, third], "относительный порядок нарушен"
         # Компакция обязательна: «0, 2» означало бы, что _compact_order_index не
         # вызван, и порядок перестал бы быть перестановкой 0..N-1 (BR-22, К-4).
         assert [row["order_index"] for row in rows] == [0, 1]
@@ -1265,13 +1252,10 @@ class TestSectionOrderIndex:
             # транзакция откатила бы его целиком.
             after = [(row["id"], row["order_index"]) for row in await _sections_in_order()]
             assert after == expected, f"{label}: порядок в БД изменился после 422"
-            assert all(index >= 0 for _,
-                       index in after), f"{label}: order_index отрицательный"
+            assert all(index >= 0 for _, index in after), f"{label}: order_index отрицательный"
             listed = (await client.get("/api/sections")).json()
-            assert [s["id"] for s in listed] == [
-                c, a, b], f"{label}: список изменился"
-            assert [s["order_index"] for s in listed] == [
-                0, 1, 2], f"{label}: порядок в ответе"
+            assert [s["id"] for s in listed] == [c, a, b], f"{label}: список изменился"
+            assert [s["order_index"] for s in listed] == [0, 1, 2], f"{label}: порядок в ответе"
 
 
 # --------------------------------------------------------------------------
@@ -1373,8 +1357,7 @@ class TestMassDeleteServerSide:
 # Форма бакета задаётся ``services._new_bucket`` и ``services._empty_dir``.
 # Файл ``services.py`` заморожен (И-3, NO CHANGE), поэтому состав ключей —
 # часть контракта аддона (``mitmproxy/addon.py``), а не деталь реализации.
-_BUCKET_KEYS = {"url_match", "enabled",
-                "kind", "method", "request", "response"}
+_BUCKET_KEYS = {"url_match", "enabled", "kind", "method", "request", "response"}
 _DIRECTION_KEYS = {"set_keys", "replace_values", "set_paths", "body"}
 
 
@@ -1391,8 +1374,7 @@ def _assert_no_section_trace(payload: dict) -> None:
     for socket, bucket in payload.items():
         assert set(bucket) == _BUCKET_KEYS, f"{socket}: {sorted(bucket)}"
         for direction in ("request", "response"):
-            assert set(bucket[direction]
-                       ) == _DIRECTION_KEYS, f"{socket}.{direction}"
+            assert set(bucket[direction]) == _DIRECTION_KEYS, f"{socket}.{direction}"
 
 
 class TestInternalRulesPayloadInvariant:
@@ -1461,8 +1443,7 @@ class TestInternalRulesPayloadInvariant:
         assert reordered.status_code == 200, reordered.text
         assert [section["order_index"] for section in reordered.json()] == [0]
         rows = await _sections_in_order()
-        assert [(row["id"], row["order_index"])
-                for row in rows] == [(section_id, 0)]
+        assert [(row["id"], row["order_index"]) for row in rows] == [(section_id, 0)]
         await assert_unchanged("изменение order_index")
 
         # Шаг 5. Отвязать одну цель (``section_id: null`` — BR-12, PD-12).

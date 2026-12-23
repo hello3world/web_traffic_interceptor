@@ -14,6 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.3.0] - 2026-12-23
+
+### Added
+
+- **Full backup and restore of all targets, scenarios and templates as one
+  JSON file (export / import, replace-all).** `GET /api/backup/export`
+  downloads a deterministic `wti-backup-YYYYMMDD-HHMMSS.json` document
+  (`format: "web-traffic-interceptor-backup"`, `version: 1`) with target
+  sections, scenario sections, targets (WS/HTTP), scenarios with their rules
+  in order (status, `is_base`, section bindings) and message templates; match
+  diagnostics and timestamps are omitted, and traffic logs are never included.
+  `POST /api/backup/import` validates the whole document before touching the
+  database (format/version, duplicate ids/names/sockets, unknown target or
+  section references, empty scenario names — 422 with a string `detail`) and
+  then replaces all targets, scenarios, sections and templates in a single
+  transaction, assigning fresh section/scenario ids and remapping section
+  bindings, normalizing section `order_index` to `0..N-1`, resetting match
+  counters and preserving logs. Header buttons «⬇ Экспорт» / «⬆ Импорт»
+  download the backup and restore it after a confirmation warning, then
+  refresh the targets list and the active tab (RU/EN).
+
 ## [2.2.2] - 2026-11-23
 
 ### Added

@@ -1,12 +1,19 @@
 """Запросы к БД для сценариев, логов, настроек сокетов и сохранённых сообщений."""
 
+import datetime
 import json
 import re
+from collections.abc import Sequence
 
 import asyncpg
 
 from .database import row_to_dict
 from .models import (
+    BACKUP_FORMAT,
+    BACKUP_VERSION,
+    BackupDocument,
+    BackupScenarioSection,
+    BackupSection,
     LogIn,
     MessageCreate,
     MessageUpdate,
@@ -68,6 +75,13 @@ class SectionOrderInvalidError(Exception):
     """Переданный порядок не является перестановкой id существующих секций (422)."""
 
     def __init__(self, message: str = "invalid section order"):
+        super().__init__(message)
+
+
+class BackupInvalidError(Exception):
+    """Документ бэкапа не прошёл валидацию (признак для HTTP 422)."""
+
+    def __init__(self, message: str = "invalid backup"):
         super().__init__(message)
 
 
@@ -285,8 +299,7 @@ async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[
             raise SectionOrderInvalidError()
         await conn.execute("UPDATE sections SET order_index = -id - 1")
         await conn.executemany(
-            "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-                enumerate(order))
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
         )
     return await list_sections(pool)
 
@@ -303,8 +316,7 @@ async def _compact_order_index(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE sections SET order_index = -id - 1")
     # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -422,8 +434,7 @@ async def _compact_scenario_section_order(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE scenario_sections SET order_index = -id - 1")
     # Фаза 2: целевые значения ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE scenario_sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE scenario_sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -439,7 +450,7 @@ async def _target_exists(pool: asyncpg.Pool, socket: str) -> bool:
 async def _insert_scenario_rules(
     conn: asyncpg.Connection,
     scenario_id: int,
-    rules: list[ScenarioRuleIn],
+    rules: Sequence[ScenarioRuleIn],
 ) -> None:
     """INSERT правил сценария; order_index = позиция в массиве (0-based)."""
     for order_index, rule in enumerate(rules):
@@ -542,8 +553,7 @@ async def update_scenario(
         async with pool.acquire() as conn, conn.transaction():
             fields = scenario.model_dump(exclude_unset=True)
             assignments = "name = $1, description = $2, socket = $3, updated_at = NOW()"
-            values: list = [scenario.name,
-                            scenario.description, scenario.socket]
+            values: list = [scenario.name, scenario.description, scenario.socket]
             if "section_id" in fields:
                 values.append(scenario.section_id)
                 assignments += f", section_id = ${len(values)}"
@@ -607,8 +617,7 @@ async def _restore_rule_counters(
     )
     restored: set[tuple] = set()
     for row in rows:
-        key = (row["rule_type"], row["match_key"],
-               row["match_value"], row["direction"])
+        key = (row["rule_type"], row["match_key"], row["match_value"], row["direction"])
         if key in restored or key not in by_key:
             continue
         restored.add(key)
@@ -922,8 +931,7 @@ async def generate_path_rules(
         for path, new_val in edited.items():
             if not all_fields and path in raw and raw[path] == new_val:
                 continue  # не менялось (режим «только изменённые»)
-            entries.append((path, _to_new_value(
-                new_val), _infer_type(new_val)))
+            entries.append((path, _to_new_value(new_val), _infer_type(new_val)))
 
     created: list[dict] = []
     async with pool.acquire() as conn, conn.transaction():
@@ -964,3 +972,233 @@ async def generate_path_rules(
             assert row is not None
             created.append(row_to_dict(row))
     return created
+
+
+# --------------------------------------------------------------------------
+# BACKUP (полный экспорт/импорт всех данных, 2.3.0)
+# --------------------------------------------------------------------------
+def _validate_backup_sections(
+    sections: Sequence[BackupSection | BackupScenarioSection], label: str
+) -> list[tuple[int, str, int]]:
+    """Проверить секции бэкапа и вернуть (old_id, имя, order_index) в итоговом порядке.
+
+    Имена нормализуются validate_section_name (trim/длина/контрольные символы),
+    уникальность — без учёта регистра после trim. Порядок — по (order_index, id).
+    """
+    seen_ids: set[int] = set()
+    seen_names: set[str] = set()
+    normalized: list[tuple[int, str, int]] = []
+    for section in sections:
+        if section.id in seen_ids:
+            raise BackupInvalidError(f"duplicate {label} id: {section.id}")
+        seen_ids.add(section.id)
+        try:
+            name = validate_section_name(section.name)
+        except SectionNameInvalidError as exc:
+            raise BackupInvalidError(f"invalid {label} name: {section.name!r}") from exc
+        key = name.lower()
+        if key in seen_names:
+            raise BackupInvalidError(f"duplicate {label} name: {name!r}")
+        seen_names.add(key)
+        normalized.append((section.id, name, section.order_index))
+    normalized.sort(key=lambda item: (item[2], item[0]))
+    return normalized
+
+
+def _validate_backup(
+    doc: BackupDocument,
+) -> tuple[list[tuple[int, str, int]], list[tuple[int, str, int]]]:
+    """Валидация документа бэкапа ДО деструктивных действий.
+
+    Возвращает нормализованные списки секций целей и секций сценариев
+    в порядке (order_index, id). Все ошибки — BackupInvalidError со строкой.
+    """
+    if doc.format != BACKUP_FORMAT:
+        raise BackupInvalidError(f"unsupported backup format: {doc.format!r}")
+    if doc.version != BACKUP_VERSION:
+        raise BackupInvalidError(f"unsupported backup version: {doc.version}")
+
+    sections = _validate_backup_sections(doc.sections, "section")
+    scenario_sections = _validate_backup_sections(doc.scenario_sections, "scenario section")
+    section_ids = {old_id for old_id, _, _ in sections}
+    scenario_section_ids = {old_id for old_id, _, _ in scenario_sections}
+
+    target_sockets: set[str] = set()
+    for target in doc.targets:
+        if target.socket in target_sockets:
+            raise BackupInvalidError(f"duplicate target socket: {target.socket!r}")
+        target_sockets.add(target.socket)
+        if target.section_id is not None and target.section_id not in section_ids:
+            raise BackupInvalidError(
+                f"target {target.socket!r} references unknown section id {target.section_id}"
+            )
+
+    scenario_names: set[str] = set()
+    for scenario in doc.scenarios:
+        if not scenario.name.strip():
+            raise BackupInvalidError("scenario name must not be empty")
+        if scenario.name in scenario_names:
+            raise BackupInvalidError(f"duplicate scenario name: {scenario.name!r}")
+        scenario_names.add(scenario.name)
+        if scenario.socket not in target_sockets:
+            raise BackupInvalidError(
+                f"scenario {scenario.name!r} references unknown target {scenario.socket!r}"
+            )
+        if scenario.section_id is not None and scenario.section_id not in scenario_section_ids:
+            raise BackupInvalidError(
+                f"scenario {scenario.name!r} references unknown section id {scenario.section_id}"
+            )
+
+    return sections, scenario_sections
+
+
+async def export_backup(pool: asyncpg.Pool) -> dict:
+    """Собрать полный бэкап всех целей/сценариев/секций/шаблонов (без логов).
+
+    Экспорт детерминированный: секции — ORDER BY order_index, id; цели —
+    ORDER BY socket; сценарии — ORDER BY id; правила сценария — ORDER BY
+    order_index, id; шаблоны — ORDER BY id. Диагностика матчей и timestamps
+    не экспортируются.
+    """
+    section_rows = await pool.fetch(
+        "SELECT id, name, order_index FROM sections ORDER BY order_index, id"
+    )
+    scenario_section_rows = await pool.fetch(
+        "SELECT id, name, order_index FROM scenario_sections ORDER BY order_index, id"
+    )
+    target_rows = await pool.fetch(
+        """SELECT socket, url_match, enabled, kind, method, section_id
+           FROM settings ORDER BY socket"""
+    )
+    scenario_rows = await pool.fetch(
+        """SELECT id, name, description, socket, status, is_base, section_id
+           FROM scenarios ORDER BY id"""
+    )
+    rule_rows = await pool.fetch(
+        """SELECT scenario_id, rule_type, match_key, match_value, new_value,
+                  value_type, direction, enabled
+           FROM scenario_rules ORDER BY scenario_id, order_index, id"""
+    )
+    message_rows = await pool.fetch(
+        """SELECT name, socket, raw_json, edited_json, kind, direction
+           FROM messages ORDER BY id"""
+    )
+
+    rules_by_scenario: dict[int, list[dict]] = {}
+    for row in rule_rows:
+        rule = row_to_dict(row)
+        scenario_id = int(rule.pop("scenario_id"))
+        rules_by_scenario.setdefault(scenario_id, []).append(rule)
+
+    scenarios: list[dict] = []
+    for row in scenario_rows:
+        scenario = row_to_dict(row)
+        scenario["rules"] = rules_by_scenario.get(int(scenario["id"]), [])
+        scenarios.append(scenario)
+
+    return {
+        "format": BACKUP_FORMAT,
+        "version": BACKUP_VERSION,
+        "exported_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "sections": [row_to_dict(r) for r in section_rows],
+        "scenario_sections": [row_to_dict(r) for r in scenario_section_rows],
+        "targets": [row_to_dict(r) for r in target_rows],
+        "scenarios": scenarios,
+        "messages": [row_to_dict(r) for r in message_rows],
+    }
+
+
+async def import_backup(pool: asyncpg.Pool, doc: BackupDocument) -> dict:
+    """Полностью заменить данные содержимым бэкапа в ОДНОЙ транзакции.
+
+    Replace-all: сценарии (каскадом правила), цели, секции целей, секции
+    сценариев и шаблоны удаляются и вставляются заново; логи трафика не
+    затрагиваются. Старые id секций/сценариев не сохраняются — назначаются
+    новые, ссылки section_id маппятся старый id → новый. order_index секций
+    нормализуется 0..N-1 в порядке (order_index, id), правила вставляются
+    в порядке массива (order_index = позиция). Диагностика матчей сбрасывается.
+
+    Валидация выполняется ДО транзакции; ошибка — BackupInvalidError.
+    """
+    sections, scenario_sections = _validate_backup(doc)
+
+    async with pool.acquire() as conn, conn.transaction():
+        # Дети раньше родителей; scenario_rules удаляются каскадом scenarios.
+        await conn.execute("DELETE FROM scenarios")
+        await conn.execute("DELETE FROM settings")
+        await conn.execute("DELETE FROM sections")
+        await conn.execute("DELETE FROM scenario_sections")
+        await conn.execute("DELETE FROM messages")
+
+        section_map: dict[int, int] = {}
+        for order_index, (old_id, name, _) in enumerate(sections):
+            new_id = await conn.fetchval(
+                "INSERT INTO sections (name, order_index) VALUES ($1, $2) RETURNING id",
+                name,
+                order_index,
+            )
+            section_map[old_id] = int(new_id)
+
+        scenario_section_map: dict[int, int] = {}
+        for order_index, (old_id, name, _) in enumerate(scenario_sections):
+            new_id = await conn.fetchval(
+                """INSERT INTO scenario_sections (name, order_index)
+                   VALUES ($1, $2) RETURNING id""",
+                name,
+                order_index,
+            )
+            scenario_section_map[old_id] = int(new_id)
+
+        for target in doc.targets:
+            await conn.execute(
+                """INSERT INTO settings (socket, url_match, enabled, kind, method, section_id)
+                   VALUES ($1, $2, $3, $4, $5, $6)""",
+                target.socket,
+                target.url_match,
+                target.enabled,
+                target.kind,
+                target.method,
+                section_map[target.section_id] if target.section_id is not None else None,
+            )
+
+        rules_count = 0
+        for scenario in doc.scenarios:
+            new_scenario_id = await conn.fetchval(
+                """INSERT INTO scenarios
+                       (name, description, socket, status, is_base, section_id)
+                   VALUES ($1, $2, $3, $4, $5, $6)
+                   RETURNING id""",
+                scenario.name,
+                scenario.description,
+                scenario.socket,
+                scenario.status,
+                scenario.is_base,
+                scenario_section_map[scenario.section_id]
+                if scenario.section_id is not None
+                else None,
+            )
+            await _insert_scenario_rules(conn, int(new_scenario_id), scenario.rules)
+            rules_count += len(scenario.rules)
+
+        for message in doc.messages:
+            await conn.execute(
+                """INSERT INTO messages
+                       (name, socket, raw_json, edited_json, kind, direction)
+                   VALUES ($1, $2, $3, $4, $5, $6)""",
+                message.name,
+                message.socket,
+                message.raw_json,
+                message.edited_json,
+                message.kind,
+                message.direction,
+            )
+
+    return {
+        "ok": True,
+        "sections": len(sections),
+        "scenario_sections": len(scenario_sections),
+        "targets": len(doc.targets),
+        "scenarios": len(doc.scenarios),
+        "scenario_rules": rules_count,
+        "messages": len(doc.messages),
+    }

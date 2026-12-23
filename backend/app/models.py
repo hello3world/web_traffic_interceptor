@@ -264,3 +264,94 @@ class ScenarioSectionDeleteResult(BaseModel):
 
     ok: bool
     released: int
+
+
+# --------------------------------------------------------------------------
+# Полный бэкап/восстановление всех данных (экспорт/импорт, 2.3.0)
+# --------------------------------------------------------------------------
+BACKUP_FORMAT = "web-traffic-interceptor-backup"
+BACKUP_VERSION = 1
+
+
+class BackupSection(BaseModel):
+    """Секция целей в файле бэкапа."""
+
+    id: int
+    name: str
+    order_index: int = 0
+
+
+class BackupScenarioSection(BaseModel):
+    """Секция сценариев в файле бэкапа."""
+
+    id: int
+    name: str
+    order_index: int = 0
+
+
+class BackupTarget(BaseModel):
+    """Цель перехвата в файле бэкапа."""
+
+    socket: str
+    url_match: str
+    enabled: bool = True
+    kind: Kind = "ws"
+    method: str | None = None
+    section_id: int | None = None
+
+
+class BackupScenarioRule(ScenarioRuleIn):
+    """Правило сценария в файле бэкапа (без id/диагностики)."""
+
+
+class BackupScenario(BaseModel):
+    """Сценарий с правилами в файле бэкапа.
+
+    name — обычная строка (без min_length), чтобы пустое имя отлавливалось
+    в crud.import_backup с понятной строковой ошибкой.
+    """
+
+    id: int
+    name: str
+    description: str = ""
+    socket: str
+    status: ScenarioStatus = "inactive"
+    is_base: bool = False
+    section_id: int | None = None
+    rules: list[BackupScenarioRule] = []
+
+
+class BackupMessage(BaseModel):
+    """Шаблон сообщения в файле бэкапа."""
+
+    name: str
+    socket: str | None = None
+    raw_json: str
+    edited_json: str
+    kind: MessageKind = "websocket"
+    direction: Direction = "both"
+
+
+class BackupDocument(BaseModel):
+    """Документ полного бэкапа (format/version + все сущности, кроме логов)."""
+
+    format: str
+    version: int
+    exported_at: str
+    sections: list[BackupSection]
+    scenario_sections: list[BackupScenarioSection]
+    targets: list[BackupTarget]
+    scenarios: list[BackupScenario]
+    messages: list[BackupMessage]
+
+
+class BackupImportResult(BaseModel):
+    """Счётчики восстановленных сущностей."""
+
+    ok: bool = True
+    sections: int
+    scenario_sections: int
+    targets: int
+    scenarios: int
+    scenario_rules: int
+    messages: int

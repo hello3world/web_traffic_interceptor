@@ -19,6 +19,7 @@ import {
 } from "./modules/scenarioSections.js";
 import { loadMessages, msgNew, saveMessage, genRulesFromEditor, bodyRuleFromEditor, loadMessageIntoEditor, updateTplChangedCount, fillScenarioSelect } from "./modules/templates.js";
 import { initChangelog, loadVersionBadge, closeChangelog, isChangelogOpen } from "./modules/changelog.js";
+import { exportBackup, importBackupFile } from "./modules/backup.js";
 
 // ---------------------------------------------------------------------------
 // Expose cross-module functions on window (for onclick handlers & inter-module calls)
@@ -92,6 +93,21 @@ function init() {
   // Значок версии в шапке + модалка журнала изменений (CHANGELOG.md).
   initChangelog();
   loadVersionBadge();
+
+  // Полный экспорт/импорт (бэкап/восстановление) всех данных (2.3.0).
+  const exportBtn = $("#btnExportBackup");
+  if (exportBtn) exportBtn.addEventListener("click", () => { void exportBackup(); });
+  const importBtn = $("#btnImportBackup");
+  const importInput = $("#importBackupFile");
+  if (importBtn && importInput) {
+    importBtn.addEventListener("click", () => importInput.click());
+    importInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      // Сброс value: повторный выбор того же файла снова вызовет change.
+      e.target.value = "";
+      if (file) void importBackupFile(file);
+    });
+  }
 
   // Перерисовать динамический контент после смены языка.
   window.__onLangChange = () => {
