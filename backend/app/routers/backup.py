@@ -63,7 +63,8 @@ async def api_import_backup(payload: Any = Body(...)):
     try:
         result = await crud.import_backup(db, doc)
     except crud.BackupInvalidError as exc:
-        raise HTTPException(status_code=422, detail=f"invalid backup: {exc}") from exc
+        raise HTTPException(
+            status_code=422, detail=f"invalid backup: {exc}") from exc
 
     logger.info(
         "backup imported: sections=%d scenario_sections=%d targets=%d "
