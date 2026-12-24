@@ -112,5 +112,6 @@ async def api_delete_section(section_id: int):
         released = await crud.delete_section(db, section_id)
     except crud.SectionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    logger.info("section %s: id=%d released=%d", "deleted", section_id, released)
+    logger.info("section %s: id=%d released=%d",
+                "deleted", section_id, released)
     return {"ok": True, "released": released}

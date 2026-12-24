@@ -170,7 +170,8 @@ class TestMigration003Fidelity:
             "SELECT * FROM scenario_rules WHERE scenario_id = $1 ORDER BY order_index",
             base["id"],
         )
-        assert [r["id"] for r in rows] != [first, second, third]  # строки пересозданы
+        assert [r["id"] for r in rows] != [
+            first, second, third]  # строки пересозданы
         assert len(rows) == 3
         # Порядок легаси-id сохранён в order_index (0-based).
         assert [r["order_index"] for r in rows] == [0, 1, 2]

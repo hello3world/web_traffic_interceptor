@@ -120,7 +120,8 @@ class TestScenarioSectionsHttpContract:
         assert [s["id"] for s in body] == [first, second, third]
         assert [s["order_index"] for s in body] == [0, 1, 2]
         for section in body:
-            assert set(section) == {"id", "name", "order_index", "parent_id", "created_at"}
+            assert set(section) == {"id", "name",
+                                    "order_index", "parent_id", "created_at"}
             assert isinstance(section["id"], int)
             assert isinstance(section["order_index"], int)
             datetime.datetime.fromisoformat(section["created_at"])
@@ -288,7 +289,8 @@ class TestScenarioSectionsHttpContract:
 
         # Перенумерация 0..N-1 после удаления средней секции.
         listed = (await client.get(API)).json()
-        assert [(s["id"], s["order_index"]) for s in listed] == [(first, 0), (third, 1)]
+        assert [(s["id"], s["order_index"])
+                for s in listed] == [(first, 0), (third, 1)]
 
     async def test_delete_empty_section_released_zero(self, client):
         section_id = await _create_section("Empty", order_index=0)
