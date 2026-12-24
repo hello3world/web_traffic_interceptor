@@ -14,6 +14,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.5.0] - 2026-12-24
+
+### Added
+
+- **Collapsible sections on the Targets page.** Target sections and nested
+  subsections now have the same chevron collapse/expand as scenario sections:
+  clicking ▾/▸ hides the group's targets and descendant subsections while the
+  group header stays visible and remains a drag-and-drop drop zone. Collapsed
+  state is client-side and session-only (`state.collapsedTargetSections`);
+  collapsed rows stay in the DOM hidden, so selection, bulk actions and
+  unsaved drafts survive collapsing, focus returns to the chevron, and the
+  «No section» group is collapsible too. The chevron is larger (32×32 hit
+  area, with hover background and `aria-expanded`) on both Scenarios and
+  Targets; update i18n keys `targets.section.collapseTitle`/`expandTitle` in
+  ru/en and node tests for the collapse helpers.
+- **Adaptive layout down to ~868px (no mobile).** Header elements no longer
+  scatter when the window narrows: below 1280px the header deterministically
+  shows logo + actions on the first row and a full-width tab bar on the
+  second (single row at 1280px+), and tabs/buttons never wrap mid-label.
+  Target table action buttons stay on one line instead of stacking (below
+  1024px the «Сценарии»/«Сохранить» buttons shrink to icon-only with tooltips),
+  group headers wrap, and the table compacts its paddings and column widths
+  so it fits its wrapper down to 868px without breaking the page or clipping
+  the «— Без секции —» select; traffic, scenarios, templates and help tabs
+  stack cleanly at the same widths.
+
 ## [2.4.0] - 2026-12-24
 
 ### Added

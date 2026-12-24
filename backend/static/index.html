@@ -198,13 +198,28 @@
     @media (prefers-reduced-motion: reduce) {
       .scen-group-body { transition: none; }
     }
+
+    /* --- Адаптив (2.5.0): компактная таблица целей ниже xl (1280px), без мобилки --- */
+    @media (max-width: 1279px) {
+      #targetsPanel table th,
+      #targetsPanel table td { padding-left: 0.1875rem; padding-right: 0.1875rem; }
+      #targetsPanel table input[data-url] { width: clamp(8rem, 13vw, 11rem); }
+      /* 8.5rem + узкие боковые отступы: «— Без секции —» не обрезается */
+      #targetsPanel table select[data-section] { width: clamp(8.5rem, 11vw, 9rem); padding-left: 0.375rem; padding-right: 0.25rem; }
+      #targetsPanel tr[data-socket] > td:last-child > div { gap: 0.25rem; }
+      #targetsPanel tr[data-socket] > td:last-child button { padding-left: 0.375rem; padding-right: 0.375rem; }
+    }
+    @media (max-width: 1023px) {
+      /* ниже lg кнопки действий только с иконками — отступы можно ещё ужать */
+      #targetsPanel tr[data-socket] > td:last-child button { padding-left: 0.25rem; padding-right: 0.25rem; }
+    }
   </style>
 </head>
 <body class="bg-base text-slate-200 min-h-screen antialiased">
   <!-- Header -->
   <header class="sticky top-0 z-20 bg-base/90 backdrop-blur border-b border-edge">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-      <div class="flex items-center gap-2.5">
+    <div class="max-w-7xl mx-auto px-4 py-2.5 xl:py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div class="order-1 flex items-center gap-2.5 shrink-0">
         <a href="https://github.com/hello3world/web_traffic_interceptor" target="_blank" rel="noopener" class="flex items-center gap-2.5 hover:opacity-80 transition-opacity">
           <img src="/static/icon.png" alt="WebTraffic Interceptor"
                class="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.4)]" />
@@ -216,26 +231,26 @@
           </div>
         </a>
       </div>
-      <nav class="flex gap-1 ml-4 min-w-0 overflow-x-auto">
-        <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.traffic" data-i18n-title="tab.trafficTitle">Трафик</button>
-        <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.scenarios" data-i18n-title="tab.scenariosTitle">Сценарии</button>
-        <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.targets" data-i18n-title="tab.targetsTitle">Цели</button>
-        <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.templates" data-i18n-title="tab.templatesTitle">Шаблоны</button>
-        <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium" data-i18n="tab.help" data-i18n-title="tab.helpTitle">Помощь</button>
+      <nav class="order-3 flex w-full gap-1 min-w-0 overflow-x-auto xl:order-2 xl:w-auto xl:ml-4">
+        <button data-tab="traffic" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0" data-i18n="tab.traffic" data-i18n-title="tab.trafficTitle">Трафик</button>
+        <button data-tab="scenarios" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0" data-i18n="tab.scenarios" data-i18n-title="tab.scenariosTitle">Сценарии</button>
+        <button data-tab="targets" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0" data-i18n="tab.targets" data-i18n-title="tab.targetsTitle">Цели</button>
+        <button data-tab="templates" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0" data-i18n="tab.templates" data-i18n-title="tab.templatesTitle">Шаблоны</button>
+        <button data-tab="help" class="tab-btn px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0" data-i18n="tab.help" data-i18n-title="tab.helpTitle">Помощь</button>
       </nav>
-      <div class="ml-auto flex items-center gap-3 text-sm">
-        <div class="flex items-center gap-2">
+      <div class="order-2 ml-auto flex flex-wrap justify-end items-center gap-2 sm:gap-3 text-sm xl:order-3">
+        <div class="flex items-center gap-2 shrink-0">
           <span id="wsDot" class="w-1.5 h-1.5 sm:w-2 h-2 md:w-2.5 md:h-2.5 rounded-full bg-slate-500 shrink-0"></span>
           <span id="wsStatus" class="text-slate-400" data-i18n="status.connecting">подключение…</span>
         </div>
-        <button id="btnExportBackup" type="button" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors"
+        <button id="btnExportBackup" type="button" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors whitespace-nowrap"
                 data-i18n="backup.export" data-i18n-title="backup.exportTitle" title="Скачать полный JSON-бэкап">⬇ Экспорт</button>
-        <button id="btnImportBackup" type="button" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors"
+        <button id="btnImportBackup" type="button" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors whitespace-nowrap"
                 data-i18n="backup.import" data-i18n-title="backup.importTitle" title="Восстановить данные из JSON-бэкапа">⬆ Импорт</button>
         <input id="importBackupFile" type="file" accept=".json,application/json" class="hidden" />
-        <button id="versionBadge" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors"
+        <button id="versionBadge" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 transition-colors whitespace-nowrap"
                 data-i18n-title="version.title" title="Показать журнал изменений">v—</button>
-        <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300"
+        <button id="langToggle" class="px-2 py-1 rounded-md text-xs font-semibold bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 whitespace-nowrap"
                 data-i18n-title="lang.toggleTitle" title="Сменить язык (RU/EN)">🌐 RU</button>
       </div>
     </div>

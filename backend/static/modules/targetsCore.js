@@ -609,3 +609,35 @@ export function groupTargetsBySection(targets, sections, sort = null, lang = "ru
   for (const group of groups) group.items = within(group.items);
   return groups;
 }
+
+// ---------------------------------------------------------------------------
+// Свёрнутость групп секций (2.5.0, зеркало scenarioSectionsCore.js)
+// ---------------------------------------------------------------------------
+
+/**
+ * Ключ группы в множестве свёрнутых секций: `null`/`undefined`/`""` («Без
+ * секции») → строка `"none"`, число/строка id → строка id.
+ *
+ * @param {number|string|null|undefined} id
+ * @returns {string}
+ */
+export function sectionCollapseKey(id) {
+  if (id === "" || id === null || id === undefined) return "none";
+  return String(id);
+}
+
+/**
+ * Переключить свёрнутость группы — ЧИСТАЯ операция: возвращается НОВЫЙ Set,
+ * вход не мутируется. Запись в `state.collapsedTargetSections` — у вызывающего.
+ *
+ * @param {Iterable<string>|null|undefined} collapsed
+ * @param {number|string|null|undefined} id идентификатор секции (null — «Без секции»)
+ * @returns {Set<string>}
+ */
+export function toggleCollapsed(collapsed, id) {
+  const next = new Set(collapsed || []);
+  const key = sectionCollapseKey(id);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}

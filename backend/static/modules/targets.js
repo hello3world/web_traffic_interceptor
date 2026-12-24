@@ -6,7 +6,7 @@ import { t, getLang } from "./i18n.js";
 import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget, skeletonRows } from "./utils.js";
 import { detectConflicts, buildConflictToast, buildConflictTooltip } from "./conflicts.js";
 import { SORT_KEYS, ariaSortValue, loadSort, nextSortState, saveSort } from "./targetSorting.js";
-import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, orderSectionsTree, moveSectionInTree, sectionParentCandidates, countScenariosOf, SECTION_NAME_MAX } from "./targetsCore.js";
+import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, orderSectionsTree, moveSectionInTree, sectionParentCandidates, countScenariosOf, sectionCollapseKey, toggleCollapsed, SECTION_NAME_MAX } from "./targetsCore.js";
 import { loadSections, sectionNameById, sectionById, renameSection, deleteSection, reorderSections } from "./sections.js";
 import { initTargetsMass, syncSelectionUI, runMassAction, onRowCheckChange, onBulkCheckChange } from "./targetsMass.js";
 import { initTargetsDnd, createDndState, isDragging, attachDragHandlers, dragHandleHtml, appendKbdHint } from "./targetsDnd.js";
@@ -317,7 +317,7 @@ export function targetRow(setting, scenarios, conflicts, ctx) {
     <td class="px-3 py-2.5 align-top">
       <span class="px-1.5 py-0.5 rounded border text-xs font-medium ${kindCls}">${esc(KIND_LABEL[kind] || kind)}</span>
     </td>
-    <td class="px-3 py-2.5 align-top">
+    <td class="px-3 py-2.5 align-top whitespace-nowrap">
       ${dragHandle}${state.renamingTargetSocket === socket ? targetRenameControlsHtml(socket) : `<span class="px-2 py-0.5 rounded border text-sm font-medium ${badge}">${esc(socket)}</span>`}
       ${isDemoTarget(socket) ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-medium ${DEMO_BADGE} align-middle ml-1">${esc(t("demo.badge"))}</span>` : ""}
       ${conflictBadge}
@@ -336,13 +336,13 @@ export function targetRow(setting, scenarios, conflicts, ctx) {
     </td>
     <td class="px-3 py-2.5 align-top text-sm text-slate-400 tabular-nums">${scenarios.length}</td>
     ${sectionTd}
-    <td class="px-3 py-2.5 align-top">
-      <div class="flex items-center gap-1.5 flex-wrap">
+    <td class="px-3 py-2.5 align-top whitespace-nowrap">
+      <div class="flex items-center gap-1.5 flex-nowrap">
         ${isEnabled
           ? `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30" title="${esc(t("targets.disableSubTitle"))}">⏸</button>`
           : `<button data-toggleenabled="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 hover:bg-amber-600/30" title="${esc(t("targets.enableSubTitle"))}">▶</button>`}
-        <button data-openscenarios="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" title="${esc(t("targets.openScenariosTitle"))}">${esc(t("targets.openScenarios"))}</button>
-        <button data-savesetting="${esc(socket)}" disabled class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400">${esc(t("rules.saveTarget"))}</button>
+        <button data-openscenarios="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300" title="${esc(t("targets.openScenariosTitle"))}"><span class="max-lg:hidden">${esc(t("targets.openScenarios"))}</span><span class="hidden max-lg:inline" aria-hidden="true">→</span></button>
+        <button data-savesetting="${esc(socket)}" disabled title="${esc(t("rules.saveTarget"))}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-edge disabled:hover:text-slate-400"><span class="max-lg:hidden">${esc(t("rules.saveTarget"))}</span><span class="hidden max-lg:inline" aria-hidden="true">💾</span></button>
         ${targetRenameButtonHtml(socket)}<button data-deltarget="${esc(socket)}" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-red-500 hover:text-red-400" title="${esc(t("rules.delTargetTitle"))}">✕</button>
       </div>
     </td>`;
@@ -419,6 +419,13 @@ function attachTableListeners(table) {
 
   // --- click: делегирование кнопок строки ---
   table.addEventListener("click", (e) => {
+    // 2.5.0: collapse/expand группы секции (зеркало scenarioSections.js).
+    const secCollapse = e.target.closest("[data-sec-collapse]");
+    if (secCollapse) {
+      const raw = secCollapse.getAttribute("data-sec-collapse");
+      toggleTargetSectionCollapse(raw === "" ? null : Number(raw));
+      return;
+    }
     // Сортировка: <button data-sort> внутри <th> (TASK-015, UX §9.2).
     // Обработчик на кнопке, а не на <th> — иначе заголовок не фокусируется
     // Tab и не активируется Enter/Space штатно (FR-O-15).
@@ -664,11 +671,23 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
   } else {
     // N+1 <tbody data-section-id> — плоский DFS-порядок дерева (2.4.0):
     // вложенность показывается отступом заголовка, а не вложенностью <tbody>.
+    // 2.5.0: потомки свёрнутого предка скрываются тем же стеком флагов по
+    // глубине, что в scenarioSections.js; отличие — строки остаются в DOM с
+    // классом hidden, поэтому выделение, массовые действия и черновики целы.
+    const collapsedStack = [];
     for (const group of groups) {
-      const sectionId = group.id === null ? "" : String(group.id);
-      const sectionName = group.id === null ? t("targets.section.none") : (group.name || "");
+      const isNone = group.id === null;
+      const sectionId = isNone ? "" : String(group.id);
+      const sectionName = isNone ? t("targets.section.none") : (group.name || "");
       const depth = Number.isInteger(group.depth) ? group.depth : 0;
-      const tbody = el("tbody");
+      const collapsed = state.collapsedTargetSections.has(sectionCollapseKey(group.id));
+      let hiddenByParent = false;
+      if (!isNone) {
+        while (collapsedStack.length > depth) collapsedStack.pop();
+        hiddenByParent = collapsedStack.some(Boolean);
+        collapsedStack.push(collapsed);
+      }
+      const tbody = el("tbody", hiddenByParent ? "hidden" : "");
       tbody.setAttribute("data-section-id", sectionId);
       tbody.setAttribute("data-section-name", sectionName);
       tbody.setAttribute("data-section-depth", String(depth));
@@ -677,8 +696,8 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
       // inline-переименование (TASK-018, UX §4.4). В режиме переименования
       // кнопки ↑ ↓ ✕ + и разделитель НЕ рендерятся: иначе клик по ✕ во время
       // правки имени породил бы confirm с устаревшим именем. Остаются (в этом
-      // порядке) чекбокс группы, <input>, селект родителя, ✓, ✕ и счётчик.
-      const isNone = group.id === null;
+      // порядке) чекбокс группы, collapse, <input>, селект родителя, ✓, ✕ и
+      // счётчик. Collapse остаётся в обоих режимах (как в scenarioSections.js).
       const renaming = !isNone && state.renamingSectionId === group.id;
       // Доступность стрелок (UX §4.6, 2.4.0): ↑ у первого сиблинга и ↓ у
       // последнего отключены; у группы «Без секции» кнопок нет вовсе.
@@ -691,6 +710,8 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
       const grpHead = el("tr", "grp-head bg-panel2/60");
       grpHead.setAttribute("data-section-depth", String(depth));
       const countHtml = `<span class="text-xs text-slate-500">${esc(t("targets.section.count", { n: group.items.length }))}</span>`;
+      const collapseTitle = t(collapsed ? "targets.section.expandTitle" : "targets.section.collapseTitle");
+      const collapseHtml = `<button type="button" data-sec-collapse="${sectionId}" class="inline-flex items-center justify-center w-8 h-8 -my-1 rounded-md text-lg leading-none text-slate-400 hover:text-slate-200 hover:bg-panel2 shrink-0 focus-visible:ring-1 focus-visible:ring-emerald-500/70" title="${esc(collapseTitle)}" aria-label="${esc(collapseTitle)}" aria-expanded="${collapsed ? "false" : "true"}">${collapsed ? "▸" : "▾"}</button>`;
       // drop-hint остаётся и в режиме переименования: он `hidden`, то есть
       // визуально отсутствует, зато TASK-019 (DnD) получает единообразную
       // структуру заголовка и не обязан учитывать второй режим.
@@ -722,8 +743,9 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
       }
       const padStyle = depth > 0 ? ` style="padding-left:${depth * 16}px"` : "";
       grpHead.innerHTML = `<td colspan="${COLS}" class="px-3 py-2">
-        <div class="flex items-center gap-2"${padStyle}>
+        <div class="flex flex-wrap items-center gap-2"${padStyle}>
           <input type="checkbox" data-select-group="${sectionId}" class="accent-emerald-500 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="${esc(t("targets.section.selectAllAria", { name: sectionName }))}"${group.items.length === 0 ? " disabled" : ""} />
+          ${collapseHtml}
           ${controlsHtml}
         </div>
       </td>`;
@@ -731,7 +753,7 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
 
       // Пустая группа
       if (group.items.length === 0) {
-        const emptyRow = el("tr", "grp-empty");
+        const emptyRow = el("tr", "grp-empty" + (collapsed ? " hidden" : ""));
         const emptyKey = isNone ? "targets.section.noneEmpty" : "targets.section.empty";
         emptyRow.innerHTML = `<td colspan="${COLS}" class="px-3 py-3 text-xs text-slate-500 italic">${esc(t(emptyKey))}</td>`;
         tbody.appendChild(emptyRow);
@@ -747,7 +769,9 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
           scenariosCount: tgtScenarios.length,
           draft: state.targetDrafts[tgt.socket] || null,
         };
-        tbody.appendChild(targetRow(tgt, tgtScenarios, cmap[tgt.socket] || [], ctx));
+        const row = targetRow(tgt, tgtScenarios, cmap[tgt.socket] || [], ctx);
+        if (collapsed) row.classList.add("hidden");
+        tbody.appendChild(row);
       }
       table.appendChild(tbody);
     }
@@ -829,6 +853,19 @@ function rerenderTargetsPanel(focusSelector) {
  */
 function secFocusSelector(attr, id) {
   return `[${attr}="${cssEsc(String(id))}"]`;
+}
+
+/**
+ * Свернуть/развернуть группу секций целей (2.5.0, зеркало
+ * toggleScenarioSectionCollapse). Чисто клиентское состояние в state, сети
+ * нет; переживает перерисовки до перезагрузки страницы, фокус возвращается
+ * на ту же кнопку-шеврон.
+ *
+ * @param {number|null} id null — группа «Без секции»
+ */
+export function toggleTargetSectionCollapse(id) {
+  state.collapsedTargetSections = toggleCollapsed(state.collapsedTargetSections, id);
+  rerenderTargetsPanel(secFocusSelector("data-sec-collapse", id === null ? "" : String(id)));
 }
 
 /**
@@ -1327,6 +1364,7 @@ export async function loadTargetsView() {
     else if (ds && ds.openscenarios) focusSelector = `[data-openscenarios="${cssEsc(ds.openscenarios)}"]`;
     else if (ds && ds.url) focusSelector = `input[data-url="${cssEsc(ds.url)}"]`;
     else if (ds && ds.section) focusSelector = `select[data-section="${cssEsc(ds.section)}"]`;
+    else if (ds && ds.secCollapse !== undefined) focusSelector = secFocusSelector("data-sec-collapse", ds.secCollapse);
     // Ручка ⠿ — §8.8: после перерисовки, вызванной DnD, фокус возвращается на
     // ручку той же строки. Ветвь нужна и для штатного шага 2, потому что
     // `moveTargetToSection(…, "handle")` фокусирует ручку ДО `await`, то есть

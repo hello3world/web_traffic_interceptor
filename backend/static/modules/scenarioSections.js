@@ -198,9 +198,9 @@ function buildScenarioGroup(group) {
   // targets.js): в режиме переименования кнопки ↑ ↓ ✎ ✕ НЕ рендерятся —
   // иначе клик по ✕ во время правки имени породил бы confirm с устаревшим
   // именем. Collapse остаётся в обоих режимах (безопасен, не меняет данных).
-  const head = el("div", "grp-head flex items-center gap-2 px-3 py-2 bg-panel2/60");
+  const head = el("div", "grp-head flex flex-wrap items-center gap-2 px-3 py-2 bg-panel2/60");
   const collapseTitle = t(collapsed ? "scen.section.expandTitle" : "scen.section.collapseTitle");
-  const collapseHtml = `<button type="button" data-scen-sec-collapse="${sectionId}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200 shrink-0" title="${esc(collapseTitle)}" aria-label="${esc(collapseTitle)}" aria-expanded="${collapsed ? "false" : "true"}">${collapsed ? "▸" : "▾"}</button>`;
+  const collapseHtml = `<button type="button" data-scen-sec-collapse="${sectionId}" class="inline-flex items-center justify-center w-8 h-8 -my-1 rounded-md text-lg leading-none text-slate-400 hover:text-slate-200 hover:bg-panel2 shrink-0 focus-visible:ring-1 focus-visible:ring-emerald-500/70" title="${esc(collapseTitle)}" aria-label="${esc(collapseTitle)}" aria-expanded="${collapsed ? "false" : "true"}">${collapsed ? "▸" : "▾"}</button>`;
   const countHtml = `<span class="text-xs text-slate-500">${esc(t("scen.section.count", { n: group.items.length }))}</span>`;
   // drop-hint остаётся и в режиме переименования: он hidden, зато DnD получает
   // единообразную структуру заголовка (образец targets.js).
@@ -922,7 +922,7 @@ export async function deleteScenarioSectionFlow(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Collapse/expand (новое поведение задачи; у секций целей его нет)
+// Collapse/expand (2.2.0; с 2.5.0 такое же поведение есть и у секций целей)
 // ---------------------------------------------------------------------------
 
 /**

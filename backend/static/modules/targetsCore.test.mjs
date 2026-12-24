@@ -49,6 +49,8 @@ import {
   groupTargetsBySection,
   diffDraft,
   countScenariosOf,
+  sectionCollapseKey,
+  toggleCollapsed,
 } from "./targetsCore.js";
 
 // --------------------------------------------------------------------------
@@ -1082,4 +1084,41 @@ test("groupTargetsBySection: вложенные секции в DFS-порядк
   assert.deepEqual(groups[0].items.map((t) => t.socket), ["b"]);
   assert.deepEqual(groups[1].items.map((t) => t.socket), ["a"]);
   assert.deepEqual(groups[3].items.map((t) => t.socket), ["c"]);
+});
+
+// --------------------------------------------------------------------------
+// 2.5.0 — свёрнутость групп секций целей (зеркало scenarioSectionsCore)
+// --------------------------------------------------------------------------
+test("sectionCollapseKey: пустые представления → 'none', id → строка", () => {
+  assert.equal(sectionCollapseKey(null), "none");
+  assert.equal(sectionCollapseKey(undefined), "none");
+  assert.equal(sectionCollapseKey(""), "none");
+  assert.equal(sectionCollapseKey(3), "3");
+  assert.equal(sectionCollapseKey("3"), "3");
+});
+
+test("toggleCollapsed: добавляет и снимает ключ, вход не мутируется", () => {
+  const original = new Set(["1"]);
+  const added = toggleCollapsed(original, 2);
+  assert.deepEqual([...added].sort(), ["1", "2"]);
+  assert.deepEqual([...original], ["1"], "входной Set не мутирован");
+  const removed = toggleCollapsed(added, 2);
+  assert.deepEqual([...removed], ["1"]);
+  assert.notEqual(removed, added, "возвращается НОВЫЙ Set");
+});
+
+test("toggleCollapsed: null-вход и группа «Без секции»", () => {
+  const first = toggleCollapsed(null, null);
+  assert.deepEqual([...first], ["none"]);
+  const second = toggleCollapsed(first, null);
+  assert.equal(second.size, 0);
+  const numeric = toggleCollapsed(new Set(), 5);
+  assert.deepEqual([...numeric], ["5"], "числовой id нормализуется в строку");
+});
+
+test("targets.section.collapseTitle/expandTitle есть в ru и en", () => {
+  for (const key of ["targets.section.collapseTitle", "targets.section.expandTitle"]) {
+    const occurrences = I18N_SOURCE.split(`"${key}":`).length - 1;
+    assert.equal(occurrences, 2, `${key} обязан быть и в ru, и в en`);
+  }
 });

@@ -1,6 +1,6 @@
 [project]
 name = "webtraffic-interceptor"
-version = "2.4.0"
+version = "2.5.0"
 description = "WebTraffic Interceptor — proxy-инструмент для перехвата и модификации WS/HTTP трафика"
 requires-python = ">=3.12"
 
