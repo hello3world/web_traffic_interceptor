@@ -14,6 +14,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.4.0] - 2026-12-24
+
+### Added
+
+- **Nested target sections and scenario sections (subsections).** Sections of
+  both kinds can now have a parent, so e.g. an «QA environment» section can
+  contain page- or block-level subsections with their own targets and
+  scenarios. Migration 006 (`nested_sections`) is additive and idempotent: it
+  adds a nullable self-referencing `parent_id` (`ON DELETE SET NULL`) and an
+  index to `sections` and `scenario_sections`; **existing sections remain
+  top-level (`parent_id IS NULL`) with all their targets, scenarios and
+  bindings untouched**. Deleting a parent promotes its children to top level
+  instead of deleting them. `POST /api/sections`, `POST
+  /api/scenario-sections` and their `PUT /{id}` accept optional `parent_id`
+  (absent → unchanged on rename, `null` → top level, integer → reparent);
+  unknown parents and cycles are rejected with 422, list/detail responses
+  expose `parent_id`. The UI renders the section tree in DFS order with
+  depth indentation (both tabs): parent selector in the create and inline
+  rename forms, a quick «↳» button to create a subsection, sibling-scoped
+  ↑/↓ that move a whole subtree (full DFS permutation sent to `/reorder`),
+  collapse hides descendants of a scenario section, and target/scenario
+  section selects are tree-indented. With zero sections the flat rendering
+  is unchanged; backup export/import preserves and remaps `parent_id` while
+  old flat backups still import. New i18n keys in both ru/en and node tests
+  for the tree helpers.
+
 ## [2.3.0] - 2026-12-23
 
 ### Added

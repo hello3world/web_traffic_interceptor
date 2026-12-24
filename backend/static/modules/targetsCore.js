@@ -428,6 +428,120 @@ export function movedOrder(order, index, delta) {
 }
 
 /**
+ * Плоский список секций → дерево в порядке DFS для рендера (2.4.0, вложенные
+ * секции). Порядок сиблингов — `(order_index, id)`, как раньше; дети идут
+ * сразу после родителя. Устойчив к рассинхрону: секция с несуществующим
+ * `parent_id` (или ссылкой на себя) считается корневой, а циклы обходятся
+ * через `visited` — ни одна секция не теряется и обход не зацикливается.
+ *
+ * @param {Array<{id:number,name:string,order_index:number,parent_id?:number|null}>} sections
+ * @returns {Array<object>} НОВЫЙ массив узлов `{...section, parent_id, depth,
+ *   has_children, sibling_index, sibling_count}`; входы не мутируются.
+ */
+export function orderSectionsTree(sections) {
+  const list = Array.isArray(sections) ? sections : [];
+  const byId = new Map();
+  for (const s of list) {
+    if (s && s.id !== null && s.id !== undefined && !byId.has(s.id)) byId.set(s.id, s);
+  }
+  if (byId.size === 0) return [];
+
+  const sortSiblings = (arr) => arr.slice().sort((a, b) => {
+    const byOrder = (a?.order_index ?? 0) - (b?.order_index ?? 0);
+    if (byOrder !== 0) return byOrder;
+    return (a?.id ?? 0) - (b?.id ?? 0);
+  });
+  const childrenOf = new Map();
+  const roots = [];
+  for (const s of byId.values()) {
+    const raw = s.parent_id === undefined ? null : s.parent_id;
+    if (raw === null || raw === s.id || !byId.has(raw)) roots.push(s);
+    else {
+      if (!childrenOf.has(raw)) childrenOf.set(raw, []);
+      childrenOf.get(raw).push(s);
+    }
+  }
+
+  const nodes = [];
+  const visited = new Set();
+  const visit = (candidates, depth) => {
+    const siblings = sortSiblings(candidates).filter((n) => !visited.has(n.id));
+    siblings.forEach((section, index) => {
+      if (visited.has(section.id)) return;
+      visited.add(section.id);
+      const raw = section.parent_id === undefined ? null : section.parent_id;
+      const effectiveParent = raw !== null && raw !== section.id && byId.has(raw) ? raw : null;
+      const kids = (childrenOf.get(section.id) || []).filter((c) => !visited.has(c.id));
+      nodes.push({
+        ...section,
+        parent_id: effectiveParent,
+        depth,
+        has_children: kids.length > 0,
+        sibling_index: index,
+        sibling_count: siblings.length,
+      });
+      if (kids.length) visit(kids, depth + 1);
+    });
+  };
+  visit(roots, 0);
+  // Циклы без корня: обходим остаток как корневые (visited не даст зациклиться).
+  const rest = sortSiblings([...byId.values()].filter((s) => !visited.has(s.id)));
+  if (rest.length) visit(rest, 0);
+  return nodes;
+}
+
+/**
+ * Перемещение секции стрелкой среди СВОИХ сиблингов (2.4.0). Поддерево едет
+ * целиком: в плоском DFS-порядке меняются местами соседние блоки. Возвращает
+ * полную перестановку id (её ждёт `PUT .../reorder`) либо `null`, если секции
+ * нет или она уже на краю своей группы.
+ */
+export function moveSectionInTree(sections, id, delta) {
+  if (!Number.isInteger(delta) || delta === 0) return null;
+  const nodes = orderSectionsTree(sections);
+  const pos = nodes.findIndex((n) => n.id === id);
+  if (pos < 0) return null;
+  const node = nodes[pos];
+  if (node.sibling_index + delta < 0 || node.sibling_index + delta >= node.sibling_count) return null;
+  const blockEnd = (start) => {
+    let end = start + 1;
+    while (end < nodes.length && nodes[end].depth > nodes[start].depth) end += 1;
+    return end;
+  };
+  const ids = nodes.map((n) => n.id);
+  const curEnd = blockEnd(pos);
+  if (delta < 0) {
+    let prev = pos - 1;
+    while (prev >= 0 && nodes[prev].depth > node.depth) prev -= 1;
+    if (prev < 0 || nodes[prev].depth !== node.depth
+        || nodes[prev].parent_id !== node.parent_id) return null;
+    return [...ids.slice(0, prev), ...ids.slice(pos, curEnd), ...ids.slice(prev, pos), ...ids.slice(curEnd)];
+  }
+  const nextStart = curEnd;
+  if (nextStart >= nodes.length) return null;
+  const nextNode = nodes[nextStart];
+  if (nextNode.depth !== node.depth || nextNode.parent_id !== node.parent_id) return null;
+  const nextEnd = blockEnd(nextStart);
+  return [...ids.slice(0, pos), ...ids.slice(nextStart, nextEnd), ...ids.slice(pos, curEnd), ...ids.slice(nextEnd)];
+}
+
+/**
+ * Кандидаты в родители для селекта переименования: дерево без секции
+ * `excludeId` и всего её поддерева (защита от цикла на клиенте; сервер
+ * проверяет то же самое). `excludeId == null` → все секции.
+ */
+export function sectionParentCandidates(sections, excludeId) {
+  const nodes = orderSectionsTree(sections);
+  if (excludeId === null || excludeId === undefined) return nodes;
+  const pos = nodes.findIndex((n) => n.id === excludeId);
+  if (pos < 0) return nodes;
+  const depth = nodes[pos].depth;
+  let end = pos + 1;
+  while (end < nodes.length && nodes[end].depth > depth) end += 1;
+  return [...nodes.slice(0, pos), ...nodes.slice(end)];
+}
+
+/**
  * Группировка целей по секциям для рендера N+1 `<tbody data-section-id>`
  * (FR-S-3, FR-S-12, И-11, арх. §9.7).
  *
@@ -465,16 +579,21 @@ export function groupTargetsBySection(targets, sections, sort = null, lang = "ru
     return [{ id: null, name: null, items: within(list.slice()) }];
   }
 
-  const ordered = sections.slice().sort((a, b) => {
-    const byOrder = (a?.order_index ?? 0) - (b?.order_index ?? 0);
-    if (byOrder !== 0) return byOrder;
-    return (a?.id ?? 0) - (b?.id ?? 0);
-  });
+  const ordered = orderSectionsTree(sections);
 
   const byId = new Map();
   const groups = [];
   for (const section of ordered) {
-    const group = { id: section.id, name: section.name, items: [] };
+    const group = {
+      id: section.id,
+      name: section.name,
+      parent_id: section.parent_id,
+      depth: section.depth,
+      has_children: section.has_children,
+      sibling_index: section.sibling_index,
+      sibling_count: section.sibling_count,
+      items: [],
+    };
     byId.set(section.id, group);
     groups.push(group);
   }

@@ -17,9 +17,12 @@ import {
   hasTrafficForSocket, ruleBadgeState, templateMessageOptions, ruleFormDraft,
 } from "./rulesCore.js";
 import { loadScenarioSections } from "./scenarioSectionsApi.js";
+import { orderSectionsTree } from "./scenarioSectionsCore.js";
+import { sectionOptionsHtml } from "./sectionTreeUi.js";
 import {
   initScenarioSections, renderScenarioGroups, scenarioDragHandleHtml,
   appendScenarioKbdHint, deferScenarioRerenderIfDragging, exitScenarioSectionRenameMode,
+  syncScenarioSectionParentSelect,
 } from "./scenarioSections.js";
 
 // DI (паттерн targetsRename.js): scenarioSections.js НЕ импортирует этот модуль,
@@ -326,6 +329,9 @@ export async function loadScenariosView() {
     state.scenarios = scenarios;
     state.messagesData = messages;
     state.scenarioSections = sections;
+    // 2.4.0: селект родителя в форме секции синхронизируется после загрузки
+    // (выбор сохраняется, если секция ещё существует — как в targets.js).
+    syncScenarioSectionParentSelect();
     // Полная перерисовка из сети: режим переименования не переживает её.
     exitScenarioSectionRenameMode();
     renderScenariosList();
@@ -703,8 +709,8 @@ function buildBody() {
     secSec.appendChild(sectionCaption(t("targets.section.colName")));
     const secSel = el("select", "mt-2 " + FIELD_CLS);
     secSel.dataset.scenSection = "1";
-    secSel.innerHTML = `<option value="">${esc(t("targets.section.noneOption"))}</option>` +
-      state.scenarioSections.map((sc) => `<option value="${sc.id}">${esc(sc.name)}</option>`).join("");
+    // 2.4.0: опции — дерево секций DFS с отступом по глубине.
+    secSel.innerHTML = sectionOptionsHtml(orderSectionsTree(state.scenarioSections), editor.sectionId, t("targets.section.noneOption"));
     const wanted = editor.sectionId == null ? "" : String(editor.sectionId);
     secSel.value = wanted;
     // Секцию удалили, пока модал открыт (другая вкладка) — fallback «Без секции».

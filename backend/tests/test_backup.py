@@ -323,8 +323,7 @@ async def test_export_empty_database(client):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/json")
     disposition = resp.headers["content-disposition"]
-    assert re.fullmatch(
-        r'attachment; filename="wti-backup-\d{8}-\d{6}\.json"', disposition)
+    assert re.fullmatch(r'attachment; filename="wti-backup-\d{8}-\d{6}\.json"', disposition)
 
     doc = resp.json()
     assert set(doc) == {
@@ -366,14 +365,12 @@ async def test_backup_roundtrip_replace_all(client):
     assert [s["order_index"] for s in doc["sections"]] == [0, 1]
     assert doc["sections"][0]["id"] == seeded["sec_auth"]["id"]
     for section in doc["sections"] + doc["scenario_sections"]:
-        assert set(section) == {"id", "name", "order_index"}
+        assert set(section) == {"id", "name", "order_index", "parent_id"}
 
-    assert [s["name"]
-            for s in doc["scenario_sections"]] == ["Group A", "Group B"]
+    assert [s["name"] for s in doc["scenario_sections"]] == ["Group A", "Group B"]
     assert [s["order_index"] for s in doc["scenario_sections"]] == [0, 1]
 
-    assert [t["socket"] for t in doc["targets"]] == [
-        "api-users", "misc", "ws-main"]
+    assert [t["socket"] for t in doc["targets"]] == ["api-users", "misc", "ws-main"]
     for target in doc["targets"]:
         assert set(target) == {
             "socket",
@@ -463,8 +460,7 @@ async def test_backup_roundtrip_replace_all(client):
     assert base["rules"][0]["value_type"] == "boolean"
     assert base["rules"][0]["direction"] == "response"
 
-    assert [m["name"] for m in doc["messages"]] == [
-        "Tpl WS", "Tpl HTTP", "Tpl Any"]
+    assert [m["name"] for m in doc["messages"]] == ["Tpl WS", "Tpl HTTP", "Tpl Any"]
     for message in doc["messages"]:
         assert set(message) == {
             "name",
@@ -556,8 +552,7 @@ async def test_backup_roundtrip_replace_all(client):
     ss_names = {s["id"]: s["name"] for s in scenario_sections}
 
     targets = (await client.get("/api/settings")).json()
-    assert sorted(t["socket"] for t in targets) == [
-        "api-users", "misc", "ws-main"]
+    assert sorted(t["socket"] for t in targets) == ["api-users", "misc", "ws-main"]
     restored_targets = {t["socket"]: t for t in targets}
     ws_main = restored_targets["ws-main"]
     assert ws_main["url_match"] == "/ws/main"
@@ -632,8 +627,7 @@ async def test_backup_roundtrip_replace_all(client):
     assert base["rules"][0]["direction"] == "response"
 
     messages = (await client.get("/api/messages")).json()
-    assert sorted(m["name"] for m in messages) == [
-        "Tpl Any", "Tpl HTTP", "Tpl WS"]
+    assert sorted(m["name"] for m in messages) == ["Tpl Any", "Tpl HTTP", "Tpl WS"]
     restored_messages = {m["name"]: m for m in messages}
     assert restored_messages["Tpl WS"]["socket"] == "ws-main"
     assert restored_messages["Tpl WS"]["raw_json"] == '{"a":1}'
@@ -680,8 +674,7 @@ def _mut_duplicate_section_name_case_trim(doc):
 
 
 def _mut_duplicate_scenario_section_name_case_trim(doc):
-    doc["scenario_sections"].append(
-        {"id": 11, "name": " SSEC ", "order_index": 1})
+    doc["scenario_sections"].append({"id": 11, "name": " SSEC ", "order_index": 1})
 
 
 def _mut_scenario_unknown_target(doc):
@@ -701,8 +694,7 @@ def _mut_duplicate_section_id(doc):
 
 
 def _mut_duplicate_scenario_section_id(doc):
-    doc["scenario_sections"].append(
-        {"id": 10, "name": "Other SS", "order_index": 1})
+    doc["scenario_sections"].append({"id": 10, "name": "Other SS", "order_index": 1})
 
 
 def _mut_invalid_rule_type(doc):
@@ -725,6 +717,28 @@ def _mut_empty_section_name(doc):
     doc["sections"][0]["name"] = "   "
 
 
+def _mut_section_unknown_parent(doc):
+    doc["sections"][0]["parent_id"] = 999
+
+
+def _mut_section_parent_cycle(doc):
+    doc["sections"] = [
+        {"id": 1, "name": "A", "order_index": 0, "parent_id": 2},
+        {"id": 2, "name": "B", "order_index": 1, "parent_id": 1},
+    ]
+
+
+def _mut_scenario_section_unknown_parent(doc):
+    doc["scenario_sections"][0]["parent_id"] = 999
+
+
+def _mut_scenario_section_parent_cycle(doc):
+    doc["scenario_sections"] = [
+        {"id": 10, "name": "A", "order_index": 0, "parent_id": 11},
+        {"id": 11, "name": "B", "order_index": 1, "parent_id": 10},
+    ]
+
+
 def _mut_missing_targets_field(doc):
     del doc["targets"]
 
@@ -734,8 +748,7 @@ INVALID_MUTATIONS = [
     pytest.param(_mut_wrong_version, id="wrong_version"),
     pytest.param(_mut_duplicate_scenario_name, id="duplicate_scenario_name"),
     pytest.param(_mut_duplicate_target_socket, id="duplicate_target_socket"),
-    pytest.param(_mut_duplicate_section_name_case_trim,
-                 id="duplicate_section_name_case_trim"),
+    pytest.param(_mut_duplicate_section_name_case_trim, id="duplicate_section_name_case_trim"),
     pytest.param(
         _mut_duplicate_scenario_section_name_case_trim,
         id="duplicate_scenario_section_name_case_trim",
@@ -744,13 +757,16 @@ INVALID_MUTATIONS = [
     pytest.param(_mut_target_unknown_section, id="target_unknown_section"),
     pytest.param(_mut_scenario_unknown_section, id="scenario_unknown_section"),
     pytest.param(_mut_duplicate_section_id, id="duplicate_section_id"),
-    pytest.param(_mut_duplicate_scenario_section_id,
-                 id="duplicate_scenario_section_id"),
+    pytest.param(_mut_duplicate_scenario_section_id, id="duplicate_scenario_section_id"),
     pytest.param(_mut_invalid_rule_type, id="invalid_rule_type"),
     pytest.param(_mut_invalid_target_kind, id="invalid_target_kind"),
     pytest.param(_mut_invalid_message_kind, id="invalid_message_kind"),
     pytest.param(_mut_empty_scenario_name, id="empty_scenario_name"),
     pytest.param(_mut_empty_section_name, id="empty_section_name"),
+    pytest.param(_mut_section_unknown_parent, id="section_unknown_parent"),
+    pytest.param(_mut_section_parent_cycle, id="section_parent_cycle"),
+    pytest.param(_mut_scenario_section_unknown_parent, id="scenario_section_unknown_parent"),
+    pytest.param(_mut_scenario_section_parent_cycle, id="scenario_section_parent_cycle"),
     pytest.param(_mut_missing_targets_field, id="missing_targets_field"),
 ]
 
@@ -978,3 +994,64 @@ async def test_reexport_after_import_normalizes_sections_and_keeps_integrity(cli
             "direction": "request",
         }
     ]
+
+
+# --------------------------------------------------------------------------
+# 12. Вложенные секции (2.4.0): parent_id в экспорте/импорте
+# --------------------------------------------------------------------------
+async def test_backup_nested_sections_roundtrip(client):
+    """Вложенность секций целей и сценариев сохраняется при экспорт→импорт."""
+    sec_parent = await _create_section(client, "QA Env")
+    child_resp = await client.post(
+        "/api/sections", json={"name": "Checkout", "parent_id": sec_parent["id"]}
+    )
+    assert child_resp.status_code == 200, child_resp.text
+    sec_child = child_resp.json()
+    ss_parent = await _create_scenario_section(client, "Scen Root")
+    ss_child_resp = await client.post(
+        "/api/scenario-sections",
+        json={"name": "Scen Child", "parent_id": ss_parent["id"]},
+    )
+    assert ss_child_resp.status_code == 200, ss_child_resp.text
+    ss_child = ss_child_resp.json()
+
+    await _create_target(client, socket="t1", url_match="/t1", section_id=sec_child["id"])
+    await _create_scenario(client, name="S1", socket="t1", section_id=ss_child["id"])
+
+    doc = await _export(client)
+    sec_by_name = {s["name"]: s for s in doc["sections"]}
+    assert sec_by_name["QA Env"]["parent_id"] is None
+    assert sec_by_name["Checkout"]["parent_id"] == sec_parent["id"]
+    ss_by_name = {s["name"]: s for s in doc["scenario_sections"]}
+    assert ss_by_name["Scen Root"]["parent_id"] is None
+    assert ss_by_name["Scen Child"]["parent_id"] == ss_parent["id"]
+
+    # Replace-all импорт того же документа: id переназначены, вложенность жива.
+    resp = await client.post(f"{API}/import", json=doc)
+    assert resp.status_code == 200, resp.text
+
+    exported = await _export(client)
+    sec_by_name = {s["name"]: s for s in exported["sections"]}
+    assert sec_by_name["QA Env"]["parent_id"] is None
+    assert sec_by_name["Checkout"]["parent_id"] == sec_by_name["QA Env"]["id"]
+    ss_by_name = {s["name"]: s for s in exported["scenario_sections"]}
+    assert ss_by_name["Scen Root"]["parent_id"] is None
+    assert ss_by_name["Scen Child"]["parent_id"] == ss_by_name["Scen Root"]["id"]
+    targets = {t["socket"]: t for t in exported["targets"]}
+    assert targets["t1"]["section_id"] == sec_by_name["Checkout"]["id"]
+    scenarios = {s["name"]: s for s in exported["scenarios"]}
+    assert scenarios["S1"]["section_id"] == ss_by_name["Scen Child"]["id"]
+
+
+async def test_import_old_backup_without_parent_id_is_flat(client):
+    """Старый бэкап (до 2.4.0) без parent_id импортируется как плоский."""
+    doc = _valid_doc()
+    for section in doc["sections"] + doc["scenario_sections"]:
+        assert "parent_id" not in section
+
+    resp = await client.post(f"{API}/import", json=doc)
+    assert resp.status_code == 200, resp.text
+
+    exported = await _export(client)
+    assert exported["sections"][0]["parent_id"] is None
+    assert exported["scenario_sections"][0]["parent_id"] is None

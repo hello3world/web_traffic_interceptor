@@ -277,7 +277,31 @@ CREATE INDEX IF NOT EXISTS idx_scenarios_section
     ON scenarios (section_id);
 """,
     ),
-    # будущие фазы добавляют (6, ...) — только append,
+    (
+        6,
+        "nested_sections",
+        """
+-- Миграция 006: вложенные секции целей и сценариев (parent_id).
+-- Аддитивна и идемпотентна; существующие секции остаются верхнеуровневыми
+-- (parent_id IS NULL), привязки целей и сценариев не меняются.
+-- ON DELETE SET NULL: удаление родителя поднимает дочерние секции на верхний
+-- уровень, не удаляя ни секции, ни цели/сценарии.
+ALTER TABLE sections
+    ADD COLUMN IF NOT EXISTS parent_id INTEGER
+        REFERENCES sections(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_sections_parent
+    ON sections (parent_id);
+
+ALTER TABLE scenario_sections
+    ADD COLUMN IF NOT EXISTS parent_id INTEGER
+        REFERENCES scenario_sections(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_scenario_sections_parent
+    ON scenario_sections (parent_id);
+""",
+    ),
+    # будущие фазы добавляют (7, ...) — только append,
     # никогда правка применённых
 ]
 

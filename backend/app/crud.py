@@ -78,6 +78,13 @@ class SectionOrderInvalidError(Exception):
         super().__init__(message)
 
 
+class SectionParentInvalidError(Exception):
+    """Родительская секция не существует или создаёт цикл (признак 422, 2.4.0)."""
+
+    def __init__(self, message: str = "invalid parent section"):
+        super().__init__(message)
+
+
 class BackupInvalidError(Exception):
     """Документ бэкапа не прошёл валидацию (признак для HTTP 422)."""
 
@@ -222,16 +229,29 @@ async def list_sections(pool: asyncpg.Pool) -> list[dict]:
 
 
 async def create_section(pool: asyncpg.Pool, payload: SectionCreate) -> dict:
-    """Создать секцию в конце списка (FR-S-8). Возвращает созданную строку."""
+    """Создать секцию в конце списка (FR-S-8). Возвращает созданную строку.
+
+    parent_id (2.4.0): None — верхний уровень; несуществующий родитель →
+    SectionParentInvalidError (422).
+    """
     name = validate_section_name(payload.name)
+    parent_id = payload.parent_id
+    if parent_id is not None:
+        found = await pool.fetchval("SELECT 1 FROM sections WHERE id = $1", parent_id)
+        if found is None:
+            raise SectionParentInvalidError("parent section not found")
     for attempt in range(_SECTION_INSERT_ATTEMPTS):
         try:
             row = await pool.fetchrow(
-                """INSERT INTO sections (name, order_index)
-                   VALUES ($1, COALESCE((SELECT MAX(order_index) FROM sections), -1) + 1)
+                """INSERT INTO sections (name, order_index, parent_id)
+                   VALUES ($1, COALESCE((SELECT MAX(order_index) FROM sections), -1) + 1, $2)
                    RETURNING *""",
                 name,
+                parent_id,
             )
+        except asyncpg.ForeignKeyViolationError as exc:
+            # Родитель удалён гонкой между проверкой и INSERT.
+            raise SectionParentInvalidError("parent section not found") from exc
         except asyncpg.UniqueViolationError as exc:
             if exc.constraint_name == _SECTION_NAME_INDEX:
                 raise SectionNameConflictError() from exc
@@ -248,17 +268,47 @@ async def create_section(pool: asyncpg.Pool, payload: SectionCreate) -> dict:
 
 
 async def rename_section(pool: asyncpg.Pool, section_id: int, payload: SectionRename) -> dict:
-    """Переименовать секцию. Поднимает SectionNotFoundError / SectionName*Error."""
-    name = await pool.fetchval("SELECT name FROM sections WHERE id = $1", section_id)
-    if name is None:
-        raise SectionNotFoundError()
-    new_name = validate_section_name(payload.name)
-    try:
-        row = await pool.fetchrow(
-            "UPDATE sections SET name = $1 WHERE id = $2 RETURNING *", new_name, section_id
-        )
-    except asyncpg.UniqueViolationError as exc:
-        raise SectionNameConflictError() from exc
+    """Переименовать секцию и/или сменить родителя (2.4.0).
+
+    Поднимает SectionNotFoundError / SectionName*Error / SectionParentInvalidError.
+    Порядок проверок сохранён: сначала 404, потом валидация имени. Смена
+    parent_id — в транзакции с блокировкой всех строк (FOR UPDATE): цикл
+    (родитель = сама секция или её потомок) отклоняется, а параллельные
+    перепривязки не могут замкнуть кольцо. parent_id три-состояние: поле
+    отсутствует → родитель не меняется; null → верхний уровень; int → новый.
+    """
+    has_parent = "parent_id" in payload.model_fields_set
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch("SELECT id, parent_id FROM sections ORDER BY id FOR UPDATE")
+        current = next((r for r in rows if r["id"] == section_id), None)
+        if current is None:
+            raise SectionNotFoundError()
+        new_name = validate_section_name(payload.name)
+        new_parent = current["parent_id"]
+        if has_parent:
+            new_parent = payload.parent_id
+            if new_parent is not None:
+                parents = {r["id"]: r["parent_id"] for r in rows}
+                if new_parent not in parents:
+                    raise SectionParentInvalidError("parent section not found")
+                walker: int | None = new_parent
+                seen: set[int] = set()
+                while walker is not None and walker not in seen:
+                    if walker == section_id:
+                        raise SectionParentInvalidError("parent section would create a cycle")
+                    seen.add(walker)
+                    walker = parents.get(walker)
+        try:
+            row = await conn.fetchrow(
+                "UPDATE sections SET name = $1, parent_id = $2 WHERE id = $3 RETURNING *",
+                new_name,
+                new_parent,
+                section_id,
+            )
+        except asyncpg.UniqueViolationError as exc:
+            raise SectionNameConflictError() from exc
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise SectionParentInvalidError("parent section not found") from exc
     assert row is not None
     return row_to_dict(row)
 
@@ -299,8 +349,7 @@ async def reorder_sections(pool: asyncpg.Pool, payload: SectionReorder) -> list[
             raise SectionOrderInvalidError()
         await conn.execute("UPDATE sections SET order_index = -id - 1")
         await conn.executemany(
-            "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-                enumerate(order))
+            "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(order))
         )
     return await list_sections(pool)
 
@@ -317,8 +366,7 @@ async def _compact_order_index(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE sections SET order_index = -id - 1")
     # Фаза 2: расставляем целевые значения. Все они ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -339,16 +387,31 @@ async def list_scenario_sections(pool: asyncpg.Pool) -> list[dict]:
 
 
 async def create_scenario_section(pool: asyncpg.Pool, payload: ScenarioSectionCreate) -> dict:
-    """Создать секцию сценариев в конце списка. Возвращает созданную строку."""
+    """Создать секцию сценариев в конце списка. Возвращает созданную строку.
+
+    parent_id (2.4.0): None — верхний уровень; несуществующий родитель →
+    SectionParentInvalidError (422).
+    """
     name = validate_section_name(payload.name)
+    parent_id = payload.parent_id
+    if parent_id is not None:
+        found = await pool.fetchval("SELECT 1 FROM scenario_sections WHERE id = $1", parent_id)
+        if found is None:
+            raise SectionParentInvalidError("parent section not found")
     for attempt in range(_SECTION_INSERT_ATTEMPTS):
         try:
             row = await pool.fetchrow(
-                """INSERT INTO scenario_sections (name, order_index)
-                   VALUES ($1, COALESCE((SELECT MAX(order_index) FROM scenario_sections), -1) + 1)
+                """INSERT INTO scenario_sections (name, order_index, parent_id)
+                   VALUES ($1,
+                           COALESCE((SELECT MAX(order_index) FROM scenario_sections), -1) + 1,
+                           $2)
                    RETURNING *""",
                 name,
+                parent_id,
             )
+        except asyncpg.ForeignKeyViolationError as exc:
+            # Родитель удалён гонкой между проверкой и INSERT.
+            raise SectionParentInvalidError("parent section not found") from exc
         except asyncpg.UniqueViolationError as exc:
             if exc.constraint_name == _SCENARIO_SECTION_NAME_INDEX:
                 raise SectionNameConflictError() from exc
@@ -367,19 +430,46 @@ async def create_scenario_section(pool: asyncpg.Pool, payload: ScenarioSectionCr
 async def rename_scenario_section(
     pool: asyncpg.Pool, section_id: int, payload: ScenarioSectionRename
 ) -> dict:
-    """Переименовать секцию сценариев. Поднимает SectionNotFoundError / SectionName*Error."""
-    name = await pool.fetchval("SELECT name FROM scenario_sections WHERE id = $1", section_id)
-    if name is None:
-        raise SectionNotFoundError()
-    new_name = validate_section_name(payload.name)
-    try:
-        row = await pool.fetchrow(
-            "UPDATE scenario_sections SET name = $1 WHERE id = $2 RETURNING *",
-            new_name,
-            section_id,
+    """Переименовать секцию сценариев и/или сменить родителя (2.4.0).
+
+    Зеркало rename_section: 404 → валидация имени → проверка родителя/цикла в
+    транзакции с FOR UPDATE → UPDATE. Поднимает SectionNotFoundError /
+    SectionName*Error / SectionParentInvalidError.
+    """
+    has_parent = "parent_id" in payload.model_fields_set
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "SELECT id, parent_id FROM scenario_sections ORDER BY id FOR UPDATE"
         )
-    except asyncpg.UniqueViolationError as exc:
-        raise SectionNameConflictError() from exc
+        current = next((r for r in rows if r["id"] == section_id), None)
+        if current is None:
+            raise SectionNotFoundError()
+        new_name = validate_section_name(payload.name)
+        new_parent = current["parent_id"]
+        if has_parent:
+            new_parent = payload.parent_id
+            if new_parent is not None:
+                parents = {r["id"]: r["parent_id"] for r in rows}
+                if new_parent not in parents:
+                    raise SectionParentInvalidError("parent section not found")
+                walker: int | None = new_parent
+                seen: set[int] = set()
+                while walker is not None and walker not in seen:
+                    if walker == section_id:
+                        raise SectionParentInvalidError("parent section would create a cycle")
+                    seen.add(walker)
+                    walker = parents.get(walker)
+        try:
+            row = await conn.fetchrow(
+                "UPDATE scenario_sections SET name = $1, parent_id = $2 WHERE id = $3 RETURNING *",
+                new_name,
+                new_parent,
+                section_id,
+            )
+        except asyncpg.UniqueViolationError as exc:
+            raise SectionNameConflictError() from exc
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise SectionParentInvalidError("parent section not found") from exc
     assert row is not None
     return row_to_dict(row)
 
@@ -436,8 +526,7 @@ async def _compact_scenario_section_order(conn: asyncpg.Connection) -> None:
     await conn.execute("UPDATE scenario_sections SET order_index = -id - 1")
     # Фаза 2: целевые значения ≥ 0 и уникальны.
     await conn.executemany(
-        "UPDATE scenario_sections SET order_index = $1 WHERE id = $2", list(
-            enumerate(ids))
+        "UPDATE scenario_sections SET order_index = $1 WHERE id = $2", list(enumerate(ids))
     )
 
 
@@ -556,8 +645,7 @@ async def update_scenario(
         async with pool.acquire() as conn, conn.transaction():
             fields = scenario.model_dump(exclude_unset=True)
             assignments = "name = $1, description = $2, socket = $3, updated_at = NOW()"
-            values: list = [scenario.name,
-                            scenario.description, scenario.socket]
+            values: list = [scenario.name, scenario.description, scenario.socket]
             if "section_id" in fields:
                 values.append(scenario.section_id)
                 assignments += f", section_id = ${len(values)}"
@@ -621,8 +709,7 @@ async def _restore_rule_counters(
     )
     restored: set[tuple] = set()
     for row in rows:
-        key = (row["rule_type"], row["match_key"],
-               row["match_value"], row["direction"])
+        key = (row["rule_type"], row["match_key"], row["match_value"], row["direction"])
         if key in restored or key not in by_key:
             continue
         restored.add(key)
@@ -936,8 +1023,7 @@ async def generate_path_rules(
         for path, new_val in edited.items():
             if not all_fields and path in raw and raw[path] == new_val:
                 continue  # не менялось (режим «только изменённые»)
-            entries.append((path, _to_new_value(
-                new_val), _infer_type(new_val)))
+            entries.append((path, _to_new_value(new_val), _infer_type(new_val)))
 
     created: list[dict] = []
     async with pool.acquire() as conn, conn.transaction():
@@ -985,15 +1071,18 @@ async def generate_path_rules(
 # --------------------------------------------------------------------------
 def _validate_backup_sections(
     sections: Sequence[BackupSection | BackupScenarioSection], label: str
-) -> list[tuple[int, str, int]]:
-    """Проверить секции бэкапа и вернуть (old_id, имя, order_index) в итоговом порядке.
+) -> list[tuple[int, str, int, int | None]]:
+    """Проверить секции бэкапа и вернуть (old_id, имя, order_index, parent_id).
 
     Имена нормализуются validate_section_name (trim/длина/контрольные символы),
-    уникальность — без учёта регистра после trim. Порядок — по (order_index, id).
+    уникальность — без учёта регистра после trim. parent_id (2.4.0; в старых
+    бэкапах отсутствует → None) обязан ссылаться на секцию этого же списка;
+    циклы отклоняются. Порядок — по (order_index, id).
     """
     seen_ids: set[int] = set()
     seen_names: set[str] = set()
-    normalized: list[tuple[int, str, int]] = []
+    parents: dict[int, int | None] = {}
+    normalized: list[tuple[int, str, int, int | None]] = []
     for section in sections:
         if section.id in seen_ids:
             raise BackupInvalidError(f"duplicate {label} id: {section.id}")
@@ -1001,20 +1090,38 @@ def _validate_backup_sections(
         try:
             name = validate_section_name(section.name)
         except SectionNameInvalidError as exc:
-            raise BackupInvalidError(
-                f"invalid {label} name: {section.name!r}") from exc
+            raise BackupInvalidError(f"invalid {label} name: {section.name!r}") from exc
         key = name.lower()
         if key in seen_names:
             raise BackupInvalidError(f"duplicate {label} name: {name!r}")
         seen_names.add(key)
-        normalized.append((section.id, name, section.order_index))
+        parents[section.id] = section.parent_id
+        normalized.append((section.id, name, section.order_index, section.parent_id))
+    for section_id, parent_id in parents.items():
+        if parent_id is None:
+            continue
+        if parent_id not in seen_ids:
+            raise BackupInvalidError(
+                f"{label} id {section_id} references unknown parent id {parent_id}"
+            )
+        # Цикл в parent-ссылках ловится подъёмом к корню с защитой visited.
+        seen: set[int] = set()
+        walker: int | None = parent_id
+        while walker is not None and walker not in seen:
+            if walker == section_id:
+                raise BackupInvalidError(f"{label} id {section_id} is part of a parent cycle")
+            seen.add(walker)
+            walker = parents.get(walker)
     normalized.sort(key=lambda item: (item[2], item[0]))
     return normalized
 
 
 def _validate_backup(
     doc: BackupDocument,
-) -> tuple[list[tuple[int, str, int]], list[tuple[int, str, int]]]:
+) -> tuple[
+    list[tuple[int, str, int, int | None]],
+    list[tuple[int, str, int, int | None]],
+]:
     """Валидация документа бэкапа ДО деструктивных действий.
 
     Возвращает нормализованные списки секций целей и секций сценариев
@@ -1026,16 +1133,14 @@ def _validate_backup(
         raise BackupInvalidError(f"unsupported backup version: {doc.version}")
 
     sections = _validate_backup_sections(doc.sections, "section")
-    scenario_sections = _validate_backup_sections(
-        doc.scenario_sections, "scenario section")
-    section_ids = {old_id for old_id, _, _ in sections}
-    scenario_section_ids = {old_id for old_id, _, _ in scenario_sections}
+    scenario_sections = _validate_backup_sections(doc.scenario_sections, "scenario section")
+    section_ids = {old_id for old_id, _, _, _ in sections}
+    scenario_section_ids = {old_id for old_id, _, _, _ in scenario_sections}
 
     target_sockets: set[str] = set()
     for target in doc.targets:
         if target.socket in target_sockets:
-            raise BackupInvalidError(
-                f"duplicate target socket: {target.socket!r}")
+            raise BackupInvalidError(f"duplicate target socket: {target.socket!r}")
         target_sockets.add(target.socket)
         if target.section_id is not None and target.section_id not in section_ids:
             raise BackupInvalidError(
@@ -1047,8 +1152,7 @@ def _validate_backup(
         if not scenario.name.strip():
             raise BackupInvalidError("scenario name must not be empty")
         if scenario.name in scenario_names:
-            raise BackupInvalidError(
-                f"duplicate scenario name: {scenario.name!r}")
+            raise BackupInvalidError(f"duplicate scenario name: {scenario.name!r}")
         scenario_names.add(scenario.name)
         if scenario.socket not in target_sockets:
             raise BackupInvalidError(
@@ -1071,10 +1175,10 @@ async def export_backup(pool: asyncpg.Pool) -> dict:
     не экспортируются.
     """
     section_rows = await pool.fetch(
-        "SELECT id, name, order_index FROM sections ORDER BY order_index, id"
+        "SELECT id, name, order_index, parent_id FROM sections ORDER BY order_index, id"
     )
     scenario_section_rows = await pool.fetch(
-        "SELECT id, name, order_index FROM scenario_sections ORDER BY order_index, id"
+        "SELECT id, name, order_index, parent_id FROM scenario_sections ORDER BY order_index, id"
     )
     target_rows = await pool.fetch(
         """SELECT socket, url_match, enabled, kind, method, section_id
@@ -1124,7 +1228,7 @@ async def import_backup(pool: asyncpg.Pool, doc: BackupDocument) -> dict:
     Replace-all: сценарии (каскадом правила), цели, секции целей, секции
     сценариев и шаблоны удаляются и вставляются заново; логи трафика не
     затрагиваются. Старые id секций/сценариев не сохраняются — назначаются
-    новые, ссылки section_id маппятся старый id → новый. order_index секций
+    новые, ссылки section_id и parent_id маппятся старый id → новый. order_index секций
     нормализуется 0..N-1 в порядке (order_index, id), правила вставляются
     в порядке массива (order_index = позиция). Диагностика матчей сбрасывается.
 
@@ -1134,23 +1238,35 @@ async def import_backup(pool: asyncpg.Pool, doc: BackupDocument) -> dict:
 
     async with pool.acquire() as conn, conn.transaction():
         # Дети раньше родителей; scenario_rules удаляются каскадом scenarios.
+        # self-FK parent_id обнуляется заранее, чтобы удаление не зависело
+        # от порядка обработки строк внутри одной команды DELETE.
         await conn.execute("DELETE FROM scenarios")
         await conn.execute("DELETE FROM settings")
+        await conn.execute("UPDATE sections SET parent_id = NULL")
         await conn.execute("DELETE FROM sections")
+        await conn.execute("UPDATE scenario_sections SET parent_id = NULL")
         await conn.execute("DELETE FROM scenario_sections")
         await conn.execute("DELETE FROM messages")
 
         section_map: dict[int, int] = {}
-        for order_index, (old_id, name, _) in enumerate(sections):
+        for order_index, (old_id, name, _, _) in enumerate(sections):
             new_id = await conn.fetchval(
                 "INSERT INTO sections (name, order_index) VALUES ($1, $2) RETURNING id",
                 name,
                 order_index,
             )
             section_map[old_id] = int(new_id)
+        # Второй проход: родители уже все вставлены, id известны.
+        for old_id, _, _, parent_id in sections:
+            if parent_id is not None:
+                await conn.execute(
+                    "UPDATE sections SET parent_id = $1 WHERE id = $2",
+                    section_map[parent_id],
+                    section_map[old_id],
+                )
 
         scenario_section_map: dict[int, int] = {}
-        for order_index, (old_id, name, _) in enumerate(scenario_sections):
+        for order_index, (old_id, name, _, _) in enumerate(scenario_sections):
             new_id = await conn.fetchval(
                 """INSERT INTO scenario_sections (name, order_index)
                    VALUES ($1, $2) RETURNING id""",
@@ -1158,6 +1274,13 @@ async def import_backup(pool: asyncpg.Pool, doc: BackupDocument) -> dict:
                 order_index,
             )
             scenario_section_map[old_id] = int(new_id)
+        for old_id, _, _, parent_id in scenario_sections:
+            if parent_id is not None:
+                await conn.execute(
+                    "UPDATE scenario_sections SET parent_id = $1 WHERE id = $2",
+                    scenario_section_map[parent_id],
+                    scenario_section_map[old_id],
+                )
 
         for target in doc.targets:
             await conn.execute(

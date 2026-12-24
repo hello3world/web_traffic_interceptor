@@ -43,6 +43,9 @@ import {
   remapTargetRefs,
   normSectionId,
   movedOrder,
+  orderSectionsTree,
+  moveSectionInTree,
+  sectionParentCandidates,
   groupTargetsBySection,
   diffDraft,
   countScenariosOf,
@@ -977,4 +980,106 @@ test("remapTargetRefs handles no-op, empty refs and unrelated sockets", () => {
   assert.equal(mixed.logs[1], undefined);
   assert.deepEqual(mixed.logs[2], { id: 9 });
   assert.equal(mixed.logs[3].socket, "B");
+});
+
+// ==========================================================================
+// 2.4.0 — вложенные секции: дерево, перемещение, кандидаты в родители
+// ==========================================================================
+const treeSec = (id, name, orderIndex, parentId = null) => ({
+  id, name, order_index: orderIndex, parent_id: parentId,
+});
+
+test("orderSectionsTree: DFS-порядок, глубина и метаданные сиблингов", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page A", 0, 1),
+    treeSec(3, "Page B", 1, 1),
+    treeSec(4, "Block B1", 0, 3),
+    treeSec(5, "Prod", 1, null),
+  ];
+  const snapshot = JSON.stringify(sections);
+  const nodes = orderSectionsTree(sections);
+  assert.deepEqual(nodes.map((n) => n.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(nodes.map((n) => n.depth), [0, 1, 1, 2, 0]);
+  assert.deepEqual(nodes.map((n) => n.parent_id), [null, 1, 1, 3, null]);
+  assert.deepEqual(nodes.map((n) => n.sibling_index), [0, 0, 1, 0, 1]);
+  assert.deepEqual(nodes.map((n) => n.sibling_count), [2, 2, 2, 1, 2]);
+  assert.deepEqual(nodes.map((n) => n.has_children), [true, false, true, false, false]);
+  assert.equal(JSON.stringify(sections), snapshot, "вход не мутируется");
+});
+
+test("orderSectionsTree: рассинхрон и циклы не теряют секции", () => {
+  const sections = [
+    treeSec(1, "A", 0, 2),
+    treeSec(2, "B", 1, 1), // цикл 1 <-> 2
+    treeSec(3, "Orphan", 2, 999), // несуществующий родитель
+    treeSec(4, "Self", 3, 4), // ссылка на себя
+  ];
+  const nodes = orderSectionsTree(sections);
+  assert.deepEqual(nodes.map((n) => n.id).sort(), [1, 2, 3, 4]);
+  assert.equal(nodes.find((n) => n.id === 3).depth, 0);
+  assert.equal(nodes.find((n) => n.id === 3).parent_id, null);
+  assert.equal(nodes.find((n) => n.id === 4).parent_id, null);
+  assert.deepEqual(orderSectionsTree([]), []);
+  assert.deepEqual(orderSectionsTree(null), []);
+});
+
+test("moveSectionInTree: поддерево едет целиком, границы → null", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page A", 0, 1),
+    treeSec(3, "Page B", 1, 1),
+    treeSec(4, "Block B1", 0, 3),
+    treeSec(5, "Prod", 1, null),
+  ];
+  // Page A вниз: меняется с блоком Page B + Block B1.
+  assert.deepEqual(moveSectionInTree(sections, 2, 1), [1, 3, 4, 2, 5]);
+  // Page B (с потомком 4) вверх: блок [3,4] едет перед 2.
+  assert.deepEqual(moveSectionInTree(sections, 3, -1), [1, 3, 4, 2, 5]);
+  // Границы своей группы: Page A вверх → null, Page B вниз → null.
+  assert.equal(moveSectionInTree(sections, 2, -1), null);
+  assert.equal(moveSectionInTree(sections, 3, 1), null);
+  // Корневая QA вниз: весь блок [1,2,3,4] перед Prod.
+  assert.deepEqual(moveSectionInTree(sections, 1, 1), [5, 1, 2, 3, 4]);
+  // Неизвестная секция / некорректная дельта.
+  assert.equal(moveSectionInTree(sections, 999, 1), null);
+  assert.equal(moveSectionInTree(sections, 1, 0), null);
+  assert.equal(moveSectionInTree(sections, 1, 2), null);
+});
+
+test("sectionParentCandidates: без самой секции и всего её поддерева", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page A", 0, 1),
+    treeSec(3, "Page B", 1, 1),
+    treeSec(4, "Block B1", 0, 3),
+    treeSec(5, "Prod", 1, null),
+  ];
+  assert.deepEqual(sectionParentCandidates(sections, 3).map((n) => n.id), [1, 2, 5]);
+  assert.deepEqual(sectionParentCandidates(sections, 1).map((n) => n.id), [5]);
+  assert.deepEqual(sectionParentCandidates(sections, null).map((n) => n.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(sectionParentCandidates(sections, 2).map((n) => n.id), [1, 3, 4, 5]);
+});
+
+test("groupTargetsBySection: вложенные секции в DFS-порядке с метаданными", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page", 0, 1),
+    treeSec(3, "Prod", 1, null),
+  ];
+  const targets = [
+    { socket: "a", section_id: 2 },
+    { socket: "b", section_id: 1 },
+    { socket: "c", section_id: null },
+  ];
+  const groups = groupTargetsBySection(targets, sections, null, "ru");
+  assert.deepEqual(groups.map((g) => g.id), [1, 2, 3, null]);
+  assert.deepEqual(groups.slice(0, 3).map((g) => g.depth), [0, 1, 0]);
+  assert.equal(groups[0].parent_id, null);
+  assert.equal(groups[1].parent_id, 1);
+  assert.equal(groups[0].has_children, true);
+  assert.equal(groups[1].has_children, false);
+  assert.deepEqual(groups[0].items.map((t) => t.socket), ["b"]);
+  assert.deepEqual(groups[1].items.map((t) => t.socket), ["a"]);
+  assert.deepEqual(groups[3].items.map((t) => t.socket), ["c"]);
 });

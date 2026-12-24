@@ -198,6 +198,8 @@ class Section(BaseModel):
     id: int
     name: str
     order_index: int
+    # Родительская секция (миграция 006); None — верхний уровень.
+    parent_id: int | None = None
     created_at: str
 
 
@@ -207,12 +209,18 @@ class SectionCreate(BaseModel):
     требуемого строкового (FR-S-7)."""
 
     name: str
+    parent_id: int | None = None
 
 
 class SectionRename(BaseModel):
-    """Запрос переименования секции (FR-S-10). Привязка целей сохраняется."""
+    """Запрос переименования секции (FR-S-10). Привязка целей сохраняется.
+
+    parent_id — три состояния (exclude_unset): поле отсутствует → родитель не
+    меняется; null → верхний уровень; int → новая родительская секция.
+    """
 
     name: str
+    parent_id: int | None = None
 
 
 class SectionReorder(BaseModel):
@@ -237,6 +245,7 @@ class ScenarioSection(BaseModel):
     id: int
     name: str
     order_index: int
+    parent_id: int | None = None
     created_at: str
 
 
@@ -245,12 +254,17 @@ class ScenarioSectionCreate(BaseModel):
     crud.validate_section_name (строковый detail, как у секций целей)."""
 
     name: str
+    parent_id: int | None = None
 
 
 class ScenarioSectionRename(BaseModel):
-    """Запрос переименования секции сценариев. Привязка сценариев сохраняется."""
+    """Запрос переименования секции сценариев. Привязка сценариев сохраняется.
+
+    parent_id — три состояния (exclude_unset), как у SectionRename.
+    """
 
     name: str
+    parent_id: int | None = None
 
 
 class ScenarioSectionReorder(BaseModel):
@@ -274,11 +288,15 @@ BACKUP_VERSION = 1
 
 
 class BackupSection(BaseModel):
-    """Секция целей в файле бэкапа."""
+    """Секция целей в файле бэкапа.
+
+    parent_id отсутствует в старых бэкапах (до 2.4.0) → None (верхний уровень).
+    """
 
     id: int
     name: str
     order_index: int = 0
+    parent_id: int | None = None
 
 
 class BackupScenarioSection(BaseModel):
@@ -287,6 +305,7 @@ class BackupScenarioSection(BaseModel):
     id: int
     name: str
     order_index: int = 0
+    parent_id: int | None = None
 
 
 class BackupTarget(BaseModel):

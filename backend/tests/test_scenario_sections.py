@@ -120,7 +120,7 @@ class TestScenarioSectionsHttpContract:
         assert [s["id"] for s in body] == [first, second, third]
         assert [s["order_index"] for s in body] == [0, 1, 2]
         for section in body:
-            assert set(section) == {"id", "name", "order_index", "created_at"}
+            assert set(section) == {"id", "name", "order_index", "parent_id", "created_at"}
             assert isinstance(section["id"], int)
             assert isinstance(section["order_index"], int)
             datetime.datetime.fromisoformat(section["created_at"])
@@ -519,3 +519,57 @@ class TestInternalRulesUnaffected:
         # Доказательство механизма: services.py не знает о секциях.
         source = inspect.getsource(services)
         assert "section" not in source.lower()
+
+
+# --------------------------------------------------------------------------
+# Вложенные секции сценариев (2.4.0, миграция 006): parent_id
+# --------------------------------------------------------------------------
+class TestNestedScenarioSections:
+    async def test_nested_reparent_cycle_and_delete_promotes(self, client):
+        qa = await client.post(API, json={"name": "QA"})
+        assert qa.status_code == 200, qa.text
+        qa_id = qa.json()["id"]
+        page = await client.post(API, json={"name": "Page", "parent_id": qa_id})
+        assert page.status_code == 200, page.text
+        page_id = page.json()["id"]
+        assert page.json()["parent_id"] == qa_id
+
+        # Неизвестный родитель → 422 со строковым detail.
+        unknown = await client.post(API, json={"name": "Orphan", "parent_id": 999999})
+        assert unknown.status_code == 422, unknown.text
+        assert unknown.json()["detail"] == "parent section not found"
+
+        # Переименование без parent_id сохраняет родителя.
+        renamed = await client.put(f"{API}/{page_id}", json={"name": "Page v2"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["parent_id"] == qa_id
+
+        # Цикл (родитель = потомок / сама секция) → 422.
+        for bad_parent in (qa_id, page_id):
+            cycle = await client.put(f"{API}/{qa_id}", json={"name": "QA", "parent_id": bad_parent})
+            assert cycle.status_code == 422, f"parent={bad_parent}: {cycle.text}"
+            assert isinstance(cycle.json()["detail"], str)
+
+        # Сценарий в дочерней секции переживает удаление родителя: секция
+        # поднимается наверх, привязка сценария не меняется.
+        await _create_target("WS1")
+        scenario = await _create_scenario(client, "WS1")
+        bound = await client.put(
+            f"/api/scenarios/{scenario['id']}",
+            json=_doc(scenario, section_id=page_id),
+        )
+        assert bound.status_code == 200, bound.text
+
+        deleted = await client.delete(f"{API}/{qa_id}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json() == {"ok": True, "released": 0}
+
+        listed = (await client.get(API)).json()
+        assert [s["id"] for s in listed] == [page_id]
+        assert listed[0]["parent_id"] is None
+        assert await _scenario_section_id(scenario["id"]) == page_id
+
+        # Перевод секции на верхний уровень (parent_id: null).
+        promoted = await client.put(f"{API}/{page_id}", json={"name": "Page v2", "parent_id": None})
+        assert promoted.status_code == 200, promoted.text
+        assert promoted.json()["parent_id"] is None

@@ -45,9 +45,11 @@ import {
   groupScenariosBySection, scenarioMoveErrorKey, sectionCollapseKey, toggleCollapsed,
 } from "./scenarioSectionsCore.js";
 import {
-  normSectionId, movedOrder, validateSectionName, sectionErrorKey, SECTION_NAME_MAX,
+  normSectionId, moveSectionInTree, orderSectionsTree, sectionParentCandidates,
+  validateSectionName, sectionErrorKey, SECTION_NAME_MAX,
 } from "./targetsCore.js";
 import { sectionById, sectionNameById } from "./sections.js";
+import { fillParentSelect, sectionRenameParentHtml } from "./sectionTreeUi.js";
 
 // Инжектированные зависимости представления (п.1 контракта). Объявлены `null`:
 // случайный вызов до initScenarioSections обязан упасть явно.
@@ -156,7 +158,23 @@ export function appendScenarioKbdHint(panel) {
 export function renderScenarioGroups(card, items) {
   const groups = groupScenariosBySection(items, state.scenarioSections);
   const wrap = el("div", "space-y-3");
-  for (const group of groups) wrap.appendChild(buildScenarioGroup(group));
+  // 2.4.0: группы идут в плоском DFS-порядке; потомки свёрнутого предка не
+  // рендерятся вовсе. Стек флагов `collapsed` по глубине: `stack[d]` — свёрнут
+  // ли предок на глубине d. «Без секции» (id === null) — всегда верхний уровень.
+  const collapsedStack = [];
+  for (const group of groups) {
+    if (group.id === null) {
+      wrap.appendChild(buildScenarioGroup(group));
+      continue;
+    }
+    const depth = Number.isInteger(group.depth) ? group.depth : 0;
+    while (collapsedStack.length > depth) collapsedStack.pop();
+    const hiddenByParent = collapsedStack.some(Boolean);
+    const collapsed = state.collapsedScenarioSections.has(sectionCollapseKey(group.id));
+    collapsedStack.push(collapsed);
+    if (hiddenByParent) continue;
+    wrap.appendChild(buildScenarioGroup(group));
+  }
   card.appendChild(wrap);
 }
 
@@ -165,12 +183,16 @@ function buildScenarioGroup(group) {
   const isNone = group.id === null;
   const sectionId = isNone ? "" : String(group.id);
   const sectionName = isNone ? t("targets.section.none") : (group.name || "");
+  const depth = Number.isInteger(group.depth) ? group.depth : 0;
   const collapsed = state.collapsedScenarioSections.has(sectionCollapseKey(group.id));
   const renaming = !isNone && state.renamingScenarioSectionId === group.id;
 
   const grp = el("div", "scen-group border border-edge rounded-md overflow-hidden");
   grp.setAttribute("data-scen-section-id", sectionId);
   grp.setAttribute("data-section-name", sectionName);
+  grp.setAttribute("data-scen-section-depth", String(depth));
+  // 2.4.0: вложенность — отступом (DOM-узлы остаются плоскими ради DnD).
+  if (depth > 0) grp.style.marginLeft = `${depth * 16}px`;
 
   // Заголовок группы. Два режима: обычный и inline-переименование (образец
   // targets.js): в режиме переименования кнопки ↑ ↓ ✎ ✕ НЕ рендерятся —
@@ -187,6 +209,7 @@ function buildScenarioGroup(group) {
   if (renaming) {
     // Имя — только через esc() и только в двойных кавычках (BR-19).
     controlsHtml = `<input type="text" data-scen-sec-rename-input="${group.id}" value="${esc(sectionName)}" maxlength="80" class="bg-panel2 border border-emerald-500/60 rounded px-2 py-0.5 text-sm font-semibold text-slate-100 w-56" aria-label="${esc(t("targets.section.renameTitle"))}" />
+      ${sectionRenameParentHtml("data-scen-sec-rename-parent", group.id, sectionName, sectionParentCandidates(state.scenarioSections, group.id), group.parent_id)}
       <button type="button" data-scen-sec-rename-save="${group.id}" class="w-7 text-center px-1 text-emerald-400 hover:text-emerald-300" title="${esc(t("targets.section.saveTitle"))}" aria-label="${esc(t("targets.section.saveTitle"))}">✓</button>
       <button type="button" data-scen-sec-rename-cancel="${group.id}" class="w-7 text-center px-1 text-slate-400 hover:text-slate-200" title="${esc(t("targets.section.cancelTitle"))}" aria-label="${esc(t("targets.section.cancelTitle"))}">✕</button>
       ${countHtml}
@@ -195,11 +218,15 @@ function buildScenarioGroup(group) {
     // Доступность стрелок (образец UX §4.6): ↑ у первой и ↓ у последней
     // отключены; у группы «Без секции» кнопок порядка/CRUD нет вовсе.
     const secIdx = isNone ? -1 : state.scenarioSections.findIndex((s) => s.id === group.id);
+    const sibIdx = Number.isInteger(group.sibling_index) ? group.sibling_index : secIdx;
+    const sibCount = Number.isInteger(group.sibling_count)
+      ? group.sibling_count : state.scenarioSections.length;
     const edgeCls = " disabled:opacity-40 disabled:cursor-not-allowed";
     const buttonsHtml = isNone ? "" : `<span class="inline-flex items-center gap-0.5 ml-2 text-slate-500">
-      <button type="button" data-scen-sec-up="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveUpTitle"))}" aria-label="${esc(t("targets.section.moveUpTitle"))}"${secIdx === 0 ? " disabled" : ""}>↑</button>
-      <button type="button" data-scen-sec-down="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveDownTitle"))}" aria-label="${esc(t("targets.section.moveDownTitle"))}"${secIdx === state.scenarioSections.length - 1 ? " disabled" : ""}>↓</button>
+      <button type="button" data-scen-sec-up="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveUpTitle"))}" aria-label="${esc(t("targets.section.moveUpTitle"))}"${sibIdx === 0 ? " disabled" : ""}>↑</button>
+      <button type="button" data-scen-sec-down="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveDownTitle"))}" aria-label="${esc(t("targets.section.moveDownTitle"))}"${sibIdx >= sibCount - 1 ? " disabled" : ""}>↓</button>
       <button type="button" data-scen-sec-rename="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200" title="${esc(t("targets.section.renameTitle"))}" aria-label="${esc(t("targets.section.renameTitle"))}">✎</button>
+      <button type="button" data-scen-sec-addsub="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-emerald-300" title="${esc(t("targets.section.addSubTitle"))}" aria-label="${esc(t("targets.section.addSubTitle"))}">↳</button>
       <button type="button" data-scen-sec-delete="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-red-400" title="${esc(t("targets.section.deleteTitle"))}" aria-label="${esc(t("targets.section.deleteTitle"))}">✕</button>
     </span>`;
     controlsHtml = `<span class="text-sm font-medium text-slate-200 truncate max-w-[280px]">${esc(sectionName)}</span>
@@ -511,6 +538,20 @@ function setScenarioSectionFormBusy(busy) {
   }
   const input = $("#nssName");
   if (input) input.readOnly = busy;
+  const parentSel = $("#nssParent");
+  if (parentSel) parentSel.disabled = busy;
+}
+
+/**
+ * Пересобрать <select id="nssParent"> по дереву `state.scenarioSections`
+ * (2.4.0). `selectedParentId === undefined` — сохранить текущий выбор;
+ * `null`/число — выбрать указанного родителя.
+ */
+export function syncScenarioSectionParentSelect(selectedParentId) {
+  const sel = $("#nssParent");
+  if (!sel) return;
+  const wanted = selectedParentId === undefined ? sel.value : selectedParentId;
+  fillParentSelect(sel, orderSectionsTree(state.scenarioSections), wanted);
 }
 
 /** Скрыть форму, очистить поле и счётчик. Фокус НЕ трогает. */
@@ -521,6 +562,7 @@ function resetScenarioSectionForm() {
   if (input) input.value = "";
   setScenarioSectionFormBusy(false);
   updateScenarioSectionNameCounter();
+  syncScenarioSectionParentSelect(null);
 }
 
 /** Закрыть форму и вернуть фокус на #btnNewScenarioSection. */
@@ -528,6 +570,24 @@ export function closeScenarioSectionForm() {
   resetScenarioSectionForm();
   const btn = $("#btnNewScenarioSection");
   if (btn) btn.focus();
+}
+
+/**
+ * Открыть форму создания секции с предвыбранным родителем (кнопка `↳` в
+ * заголовке секции, 2.4.0).
+ */
+export function openScenarioSectionFormUnder(parentId) {
+  const form = $("#newScenarioSectionForm");
+  if (!form) return;
+  form.classList.remove("hidden");
+  form.setAttribute("aria-label", t("targets.section.formTitle"));
+  const input = $("#nssName");
+  if (input) input.value = "";
+  setScenarioSectionFormBusy(false);
+  updateScenarioSectionNameCounter();
+  syncScenarioSectionParentSelect(parentId);
+  form.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (input) input.focus();
 }
 
 /** Открыть/закрыть inline-форму создания секции сценариев. */
@@ -540,7 +600,9 @@ export function toggleScenarioSectionForm() {
   form.setAttribute("aria-label", t("targets.section.formTitle"));
   const input = $("#nssName");
   if (input) input.value = "";
+  setScenarioSectionFormBusy(false);
   updateScenarioSectionNameCounter();
+  syncScenarioSectionParentSelect(null);
   if (input) input.focus();
 }
 
@@ -569,9 +631,23 @@ export async function submitScenarioSectionForm() {
     return;
   }
 
+  const parentSel = $("#nssParent");
+  let parentId = null;
+  if (parentSel && parentSel.value !== "") {
+    const parsed = Number(parentSel.value);
+    if (!Number.isInteger(parsed) || !state.scenarioSections.some((s) => s.id === parsed)) {
+      // Родителя удалили в другой вкладке (PD-23) — запрос не отправляем.
+      toast(t("targets.section.errParentInvalid"), "err");
+      input.focus();
+      input.select();
+      return;
+    }
+    parentId = parsed;
+  }
+
   setScenarioSectionFormBusy(true);
   try {
-    await createScenarioSection(name);
+    await createScenarioSection(name, parentId);
     toast(t("targets.section.created", { name }), "ok");
     // Порядок образца: форма скрывается и очищается → список перезагружается →
     // фокус на #btnNewScenarioSection (узел ВНЕ панели, рендер его не ломает).
@@ -582,7 +658,13 @@ export async function submitScenarioSectionForm() {
   } catch (e) {
     // Классификация ТОЛЬКО по status; форма открыта, значение сохранено.
     const key = sectionErrorKey(e && e.status);
-    toast(key ? sectionNameError(key, name) : e.message, "err");
+    let message;
+    if (key === "targets.section.errEmptyName" && parentId !== null && e && e.status === 422) {
+      message = t("targets.section.errParentInvalid");
+    } else {
+      message = key ? sectionNameError(key, name) : e.message;
+    }
+    toast(message, "err");
     setScenarioSectionFormBusy(false);
     input.focus();
     input.select();
@@ -611,7 +693,7 @@ function armRenameOutsideCancel() {
   disarmRenameOutsideCancel();
   renameOutsideHandler = (e) => {
     const inside = e.target.closest
-      && e.target.closest("[data-scen-sec-rename-input], [data-scen-sec-rename-save], [data-scen-sec-rename-cancel]");
+      && e.target.closest("[data-scen-sec-rename-input], [data-scen-sec-rename-parent], [data-scen-sec-rename-save], [data-scen-sec-rename-cancel]");
     if (inside) return;
     e.stopPropagation();
     cancelScenarioSectionRename();
@@ -666,7 +748,7 @@ export function cancelScenarioSectionRename() {
 function setRenameBusy(id, busy) {
   const panel = $("#scenariosPanel");
   if (!panel) return;
-  for (const attr of ["data-scen-sec-rename-save", "data-scen-sec-rename-cancel"]) {
+  for (const attr of ["data-scen-sec-rename-save", "data-scen-sec-rename-cancel", "data-scen-sec-rename-parent"]) {
     const b = panel.querySelector(secFocusSelector(attr, id));
     if (b) b.disabled = busy;
   }
@@ -701,9 +783,28 @@ export async function commitScenarioSectionRename(id) {
     input.select();
     return;
   }
+  // 2.4.0: родитель из <select> в строке переименования. Tri-state:
+  // изменился → передаём (null — верхний уровень), не изменился → undefined.
+  const parentSel = panel && panel.querySelector(secFocusSelector("data-scen-sec-rename-parent", id));
+  const currentSection = sectionById(state.scenarioSections, id);
+  const currentParentId = currentSection && currentSection.parent_id !== undefined
+    ? currentSection.parent_id : null;
+  let nextParentId = currentParentId;
+  if (parentSel) {
+    const rawParent = parentSel.value;
+    nextParentId = rawParent === "" ? null : Number(rawParent);
+    if (nextParentId !== null && (!Number.isInteger(nextParentId)
+        || !state.scenarioSections.some((s) => s.id === nextParentId))) {
+      toast(t("targets.section.errParentInvalid"), "err");
+      input.focus();
+      input.select();
+      return;
+    }
+  }
+  const parentChanged = normSectionId(nextParentId) !== normSectionId(currentParentId);
   setRenameBusy(id, true);
   try {
-    await renameScenarioSection(id, name);
+    await renameScenarioSection(id, name, parentChanged ? nextParentId : undefined);
     // Режим закрывается ДО перерисовки: иначе заголовок отрисовался бы полем
     // ввода с уже сохранённым именем.
     exitScenarioSectionRenameMode();
@@ -715,7 +816,13 @@ export async function commitScenarioSectionRename(id) {
   } catch (e) {
     // Режим СОХРАНЯЕТСЯ, введённое значение не теряется (образец targets.js).
     const key = sectionErrorKey(e && e.status);
-    toast(key ? sectionNameError(key, name) : e.message, "err");
+    let message;
+    if (key === "targets.section.errEmptyName" && parentChanged && e && e.status === 422) {
+      message = t("targets.section.errParentInvalid");
+    } else {
+      message = key ? sectionNameError(key, name) : e.message;
+    }
+    toast(message, "err");
     setRenameBusy(id, false);
     input.focus();
     input.select();
@@ -744,17 +851,15 @@ function setSectionOrderBusy(id, busy) {
  * @param {number} delta -1 — вверх, 1 — вниз
  */
 export async function moveScenarioSection(id, delta) {
-  const order = state.scenarioSections.map((s) => s.id);
-  const index = order.indexOf(id);
-  if (index < 0) return;                   // секции уже нет
-  const next = movedOrder(order, index, delta);
-  // На границах movedOrder возвращает массив без изменений — запрос не шлём.
-  if (next.join(",") === order.join(",")) return;
+  // 2.4.0: перемещение среди СВОИХ сиблингов (поддерево едет целиком).
+  const next = moveSectionInTree(state.scenarioSections, id, delta);
+  if (!next) return;                      // секции нет или уже край группы
 
   setSectionOrderBusy(id, true);
   try {
     // PD-22: перерисовка из ОТВЕТА сервера, отдельный GET не нужен.
     state.scenarioSections = await reorderScenarioSections(next);
+    syncScenarioSectionParentSelect();
     rerenderScenariosList();
     const panel = $("#scenariosPanel");
     const back = panel && panel.querySelector(secFocusSelector(delta < 0 ? "data-scen-sec-up" : "data-scen-sec-down", id));
@@ -858,6 +963,11 @@ function attachScenarioSectionListeners(panel) {
     const renameBtn = e.target.closest("[data-scen-sec-rename]");
     if (renameBtn) {
       startScenarioSectionRename(Number(renameBtn.getAttribute("data-scen-sec-rename")));
+      return;
+    }
+    const addSubBtn = e.target.closest("[data-scen-sec-addsub]");
+    if (addSubBtn) {
+      openScenarioSectionFormUnder(Number(addSubBtn.getAttribute("data-scen-sec-addsub")));
       return;
     }
     const deleteBtn = e.target.closest("[data-scen-sec-delete]");

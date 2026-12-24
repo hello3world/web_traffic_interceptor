@@ -364,11 +364,12 @@ class TestMigrationsAppendOnly:
                 assert digest == _FROZEN_HASHES[version], f"миграция {version} изменена"
 
     async def test_registry_versions_and_names(self):
-        """Реестр: версии 1/2/3/4/5 с каноническими именами, по одной строке.
+        """Реестр: версии 1..6 с каноническими именами, по одной строке.
 
         Список расширяется при добавлении миграций (append-only, И-14):
         004 — каскадное переименование целей (target_rename_cascade);
-        005 — секции сценариев (scenario_sections).
+        005 — секции сценариев (scenario_sections);
+        006 — вложенные секции (nested_sections).
         """
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
@@ -378,4 +379,5 @@ class TestMigrationsAppendOnly:
             (3, "rules_to_scenarios"),
             (4, "target_rename_cascade"),
             (5, "scenario_sections"),
+            (6, "nested_sections"),
         ]

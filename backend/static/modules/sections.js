@@ -67,10 +67,11 @@ async function send(sectionRequest) {
 }
 
 /**
- * Форма секции в ответах API (арх. §4.1): ровно четыре ключа, `created_at` —
- * ISO-строка (PY-п.4).
+ * Форма секции в ответах API (арх. §4.1): ровно пять ключей (с 2.4.0 —
+ * `parent_id`, миграция 006), `created_at` — ISO-строка (PY-п.4).
+ * `parent_id === null` — секция верхнего уровня.
  *
- * @typedef {{id: number, name: string, order_index: number, created_at: string}} Section
+ * @typedef {{id: number, name: string, order_index: number, parent_id: number|null, created_at: string}} Section
  */
 
 /**
@@ -96,22 +97,34 @@ export async function loadSections() {
  * серверную не отменяет.
  *
  * @param {string} name имя секции
+ * @param {number|null} [parentId=null] родительская секция (2.4.0); `null` —
+ *   верхний уровень. Ключ `parent_id` не отправляется при `null`, чтобы запрос
+ *   был совместим с прежним контрактом.
  * @returns {Promise<Section>} созданная секция
  */
-export async function createSection(name) {
-  return send(() => api("/api/sections", { method: "POST", body: JSON.stringify({ name }) }));
+export async function createSection(name, parentId = null) {
+  const body = parentId === null || parentId === undefined ? { name } : { name, parent_id: parentId };
+  return send(() => api("/api/sections", { method: "POST", body: JSON.stringify(body) }));
 }
 
 /**
- * Переименовать секцию (FR-S-10, AC-8). `id` и `order_index` не меняются,
- * привязки целей сохраняются (PY-п.17). Отказы: 404, 409, 422.
+ * Переименовать/перенести секцию (FR-S-10, AC-8). `id` и `order_index` не
+ * меняются, привязки целей сохраняются (PY-п.17). Отказы: 404, 409, 422
+ * (в т.ч. `422 parent section is invalid` при цикле/чужом родителе).
+ *
+ * `parentId` — tri-state (2.4.0): `undefined` — родитель НЕ меняется (ключ
+ * `parent_id` не отправляется), `null` — секция на верхний уровень, число —
+ * перенос в подсекцию.
  *
  * @param {number} id идентификатор секции
  * @param {string} name новое имя
+ * @param {number|null} [parentId] новый родитель; `undefined` — не менять
  * @returns {Promise<Section>} обновлённая секция
  */
-export async function renameSection(id, name) {
-  return send(() => api(`/api/sections/${id}`, { method: "PUT", body: JSON.stringify({ name }) }));
+export async function renameSection(id, name, parentId) {
+  const body = { name };
+  if (parentId !== undefined) body.parent_id = parentId;
+  return send(() => api(`/api/sections/${id}`, { method: "PUT", body: JSON.stringify(body) }));
 }
 
 /**

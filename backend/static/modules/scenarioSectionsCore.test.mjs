@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   groupScenariosBySection,
+  orderSectionsTree,
   scenarioMoveErrorKey,
   sectionCollapseKey,
   toggleCollapsed,
@@ -171,4 +172,47 @@ test("toggleCollapsed: null-вход и группа «Без секции»", (
   assert.equal(second.size, 0);
   const numeric = toggleCollapsed(new Set(), 5);
   assert.deepEqual([...numeric], ["5"], "числовой id нормализуется в строку");
+});
+
+// --------------------------------------------------------------------------
+// 2.4.0 — вложенные секции: дерево и метаданные групп
+// --------------------------------------------------------------------------
+const treeSec = (id, name, orderIndex, parentId = null) => ({
+  id, name, order_index: orderIndex, parent_id: parentId,
+});
+
+test("orderSectionsTree: DFS-порядок и устойчивость к циклам", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page A", 0, 1),
+    treeSec(3, "Block A1", 0, 2),
+    treeSec(4, "Prod", 1, null),
+  ];
+  const nodes = orderSectionsTree(sections);
+  assert.deepEqual(nodes.map((n) => n.id), [1, 2, 3, 4]);
+  assert.deepEqual(nodes.map((n) => n.depth), [0, 1, 2, 0]);
+  assert.deepEqual(nodes.map((n) => n.has_children), [true, true, false, false]);
+
+  // Цикл без корня не теряет секции и не зацикливается.
+  const cyclic = orderSectionsTree([treeSec(1, "A", 0, 2), treeSec(2, "B", 1, 1)]);
+  assert.deepEqual(cyclic.map((n) => n.id).sort(), [1, 2]);
+  assert.deepEqual(orderSectionsTree(null), []);
+});
+
+test("groupScenariosBySection: вложенные секции в DFS-порядке с метаданными", () => {
+  const sections = [
+    treeSec(1, "QA", 0, null),
+    treeSec(2, "Page", 0, 1),
+    treeSec(3, "Prod", 1, null),
+  ];
+  const items = [scen(10, 2), scen(11, 1), scen(12, 1)];
+  const groups = groupScenariosBySection(items, sections);
+  assert.deepEqual(groups.map((g) => g.id), [1, 2, 3, null]);
+  assert.deepEqual(groups.slice(0, 3).map((g) => g.depth), [0, 1, 0]);
+  assert.equal(groups[0].parent_id, null);
+  assert.equal(groups[1].parent_id, 1);
+  assert.equal(groups[0].has_children, true);
+  assert.deepEqual(groups[0].items.map((s) => s.id), [11, 12]);
+  assert.deepEqual(groups[1].items.map((s) => s.id), [10]);
+  assert.deepEqual(groups[3].items, []);
 });

@@ -6,11 +6,16 @@ import { t, getLang } from "./i18n.js";
 import { $, el, esc, toast, nameBadge, confirmDialog, cssEsc, KIND_BADGE, KIND_LABEL, DEMO_BADGE, isDemoTarget, skeletonRows } from "./utils.js";
 import { detectConflicts, buildConflictToast, buildConflictTooltip } from "./conflicts.js";
 import { SORT_KEYS, ariaSortValue, loadSort, nextSortState, saveSort } from "./targetSorting.js";
-import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, movedOrder, countScenariosOf, SECTION_NAME_MAX } from "./targetsCore.js";
-import { loadSections, sectionNameById, sectionById, createSection, renameSection, deleteSection, reorderSections } from "./sections.js";
+import { groupTargetsBySection, pruneSelection, diffDraft, moveErrorKey, normSectionId, validateSectionName, sectionErrorKey, orderSectionsTree, moveSectionInTree, sectionParentCandidates, countScenariosOf, SECTION_NAME_MAX } from "./targetsCore.js";
+import { loadSections, sectionNameById, sectionById, renameSection, deleteSection, reorderSections } from "./sections.js";
 import { initTargetsMass, syncSelectionUI, runMassAction, onRowCheckChange, onBulkCheckChange } from "./targetsMass.js";
 import { initTargetsDnd, createDndState, isDragging, attachDragHandlers, dragHandleHtml, appendKbdHint } from "./targetsDnd.js";
 import { initTargetsRename, targetRenameControlsHtml, targetRenameButtonHtml, exitTargetRenameMode } from "./targetsRename.js";
+import {
+  initTargetsSectionForm, toggleSectionForm, closeSectionForm, submitSectionForm,
+  updateSectionNameCounter, openSectionFormUnder, syncSectionParentSelect,
+} from "./targetsSectionForm.js";
+import { sectionOptionsHtml, sectionRenameParentHtml } from "./sectionTreeUi.js";
 
 // ---------------------------------------------------------------------------
 // Внедрение зависимостей в targetsMass.js (TSM-013, долг Д-1 направление 2)
@@ -28,7 +33,11 @@ import { initTargetsRename, targetRenameControlsHtml, targetRenameButtonHtml, ex
 // `targetsDnd.js` не обязаны знать о переносе. `syncSelectionUI` импортирован, а
 // не только реэкспортирован: его вызывает шаг 14 `renderTargetsFromState`.
 initTargetsMass({ loadTargetsView, conflictsMapOf }); initTargetsRename({ loadTargetsView, rerenderTargetsPanel });
+initTargetsSectionForm({ loadTargetsView });
 export { syncSelectionUI, runMassAction };
+// Форма создания секции вынесена в targetsSectionForm.js (2.4.0): реэкспорт
+// сохраняет прежние импорты app.js без правок точки входа.
+export { toggleSectionForm, closeSectionForm, submitSectionForm, updateSectionNameCounter };
 
 // ---------------------------------------------------------------------------
 // Drag-and-drop цели в секцию (TASK-019, Р-47 п.1, TSM-004, 03 §8.5)
@@ -162,8 +171,8 @@ export function syncNewTargetSectionField() {
   wrap.classList.toggle("flex", has);
   if (!has) return;
   const prev = sel.value;
-  sel.innerHTML = `<option value="">${esc(t("targets.section.noneOption"))}</option>`
-    + state.sections.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  // 2.4.0: дерево секций (DFS) с отступом по глубине, как в заголовках групп.
+  sel.innerHTML = sectionOptionsHtml(orderSectionsTree(state.sections), prev, t("targets.section.noneOption"));
   sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "";
 }
 
@@ -292,8 +301,8 @@ export function targetRow(setting, scenarios, conflicts, ctx) {
   if (hasSections) {
     const sections = (ctx && ctx.sections) || [];
     const currentSectionId = setting.section_id;
-    const options = `<option value="">${esc(t("targets.section.noneOption"))}</option>` +
-      sections.map((s) => `<option value="${s.id}"${normSectionId(s.id) === normSectionId(currentSectionId) ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+    // 2.4.0: опции — дерево секций DFS с отступом; выбранная — по id.
+    const options = sectionOptionsHtml(orderSectionsTree(sections), currentSectionId, t("targets.section.noneOption"));
     const selAria = esc(t("targets.section.selectTitle", { socket }));
     sectionTd = `<td class="px-3 py-2.5 align-top"><select data-section="${esc(socket)}" title="${selAria}" aria-label="${selAria}" class="bg-panel2 border border-edge rounded px-2 py-1 text-sm text-slate-200 w-36 hover:border-emerald-500/60 focus:border-emerald-500 focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed"${state.busySockets.has(socket) ? " disabled" : ""}>${options}</select></td>`;
   }
@@ -456,6 +465,8 @@ function attachTableListeners(table) {
     if (secDown && !secDown.disabled) { void moveSection(Number(secDown.getAttribute("data-sec-down")), 1); return; }
     const secRename = e.target.closest("[data-sec-rename]");
     if (secRename) { startSectionRename(Number(secRename.getAttribute("data-sec-rename"))); return; }
+    const secAddSub = e.target.closest("[data-sec-addsub]");
+    if (secAddSub) { openSectionFormUnder(Number(secAddSub.getAttribute("data-sec-addsub"))); return; }
     const secSave = e.target.closest("[data-sec-rename-save]");
     if (secSave && !secSave.disabled) { void commitSectionRename(Number(secSave.getAttribute("data-sec-rename-save"))); return; }
     const secCancel = e.target.closest("[data-sec-rename-cancel]");
@@ -651,26 +662,34 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
     }
     table.appendChild(tbody);
   } else {
-    // N+1 <tbody data-section-id>
+    // N+1 <tbody data-section-id> — плоский DFS-порядок дерева (2.4.0):
+    // вложенность показывается отступом заголовка, а не вложенностью <tbody>.
     for (const group of groups) {
       const sectionId = group.id === null ? "" : String(group.id);
       const sectionName = group.id === null ? t("targets.section.none") : (group.name || "");
+      const depth = Number.isInteger(group.depth) ? group.depth : 0;
       const tbody = el("tbody");
       tbody.setAttribute("data-section-id", sectionId);
       tbody.setAttribute("data-section-name", sectionName);
+      tbody.setAttribute("data-section-depth", String(depth));
 
       // Заголовок группы. Два режима: обычный (структура — TASK-014) и
       // inline-переименование (TASK-018, UX §4.4). В режиме переименования
       // кнопки ↑ ↓ ✕ + и разделитель НЕ рендерятся: иначе клик по ✕ во время
       // правки имени породил бы confirm с устаревшим именем. Остаются (в этом
-      // порядке) чекбокс группы, <input>, ✓, ✕ и счётчик «целей: N».
+      // порядке) чекбокс группы, <input>, селект родителя, ✓, ✕ и счётчик.
       const isNone = group.id === null;
       const renaming = !isNone && state.renamingSectionId === group.id;
-      // Доступность стрелок (UX §4.6): ↑ у первой секции и ↓ у последней
-      // отключены; у группы «Без секции» кнопок нет вовсе.
+      // Доступность стрелок (UX §4.6, 2.4.0): ↑ у первого сиблинга и ↓ у
+      // последнего отключены; у группы «Без секции» кнопок нет вовсе.
+      // secIdx — fallback для групп без метаданных (старые вызовы рендера).
       const secIdx = isNone ? -1 : state.sections.findIndex((s) => s.id === group.id);
+      const sibIdx = Number.isInteger(group.sibling_index) ? group.sibling_index : secIdx;
+      const sibCount = Number.isInteger(group.sibling_count)
+        ? group.sibling_count : state.sections.length;
       const edgeCls = " disabled:opacity-40 disabled:cursor-not-allowed";
       const grpHead = el("tr", "grp-head bg-panel2/60");
+      grpHead.setAttribute("data-section-depth", String(depth));
       const countHtml = `<span class="text-xs text-slate-500">${esc(t("targets.section.count", { n: group.items.length }))}</span>`;
       // drop-hint остаётся и в режиме переименования: он `hidden`, то есть
       // визуально отсутствует, зато TASK-019 (DnD) получает единообразную
@@ -681,15 +700,17 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
         // Имя — только через esc() и только в двойных кавычках: esc() НЕ
         // экранирует одинарную кавычку (03 §10.2, BR-19, MN-п.11).
         controlsHtml = `<input type="text" data-sec-rename-input="${group.id}" value="${esc(sectionName)}" maxlength="80" class="bg-panel2 border border-emerald-500/60 rounded px-2 py-0.5 text-sm font-semibold text-slate-100 w-56" aria-label="${esc(t("targets.section.renameTitle"))}" />
+          ${sectionRenameParentHtml("data-sec-rename-parent", group.id, sectionName, sectionParentCandidates(state.sections, group.id), group.parent_id)}
           <button type="button" data-sec-rename-save="${group.id}" class="w-7 text-center px-1 text-emerald-400 hover:text-emerald-300" title="${esc(t("targets.section.saveTitle"))}" aria-label="${esc(t("targets.section.saveTitle"))}">✓</button>
           <button type="button" data-sec-rename-cancel="${group.id}" class="w-7 text-center px-1 text-slate-400 hover:text-slate-200" title="${esc(t("targets.section.cancelTitle"))}" aria-label="${esc(t("targets.section.cancelTitle"))}">✕</button>
           ${countHtml}
           ${dropHintHtml}`;
       } else {
         const buttonsHtml = isNone ? "" : `<span class="inline-flex items-center gap-0.5 ml-2 text-slate-500">
-        <button data-sec-up="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveUpTitle"))}" aria-label="${esc(t("targets.section.moveUpTitle"))}"${secIdx === 0 ? " disabled" : ""}>↑</button>
-        <button data-sec-down="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveDownTitle"))}" aria-label="${esc(t("targets.section.moveDownTitle"))}"${secIdx === state.sections.length - 1 ? " disabled" : ""}>↓</button>
+        <button data-sec-up="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveUpTitle"))}" aria-label="${esc(t("targets.section.moveUpTitle"))}"${sibIdx === 0 ? " disabled" : ""}>↑</button>
+        <button data-sec-down="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200${edgeCls}" title="${esc(t("targets.section.moveDownTitle"))}" aria-label="${esc(t("targets.section.moveDownTitle"))}"${sibIdx >= sibCount - 1 ? " disabled" : ""}>↓</button>
         <button data-sec-rename="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-slate-200" title="${esc(t("targets.section.renameTitle"))}" aria-label="${esc(t("targets.section.renameTitle"))}">✎</button>
+        <button data-sec-addsub="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-emerald-300" title="${esc(t("targets.section.addSubTitle"))}" aria-label="${esc(t("targets.section.addSubTitle"))}">↳</button>
         <button data-sec-delete="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-red-400" title="${esc(t("targets.section.deleteTitle"))}" aria-label="${esc(t("targets.section.deleteTitle"))}">✕</button>
         <span class="text-slate-700 mx-1">│</span>
         <button data-sec-addtarget="${group.id}" class="w-6 text-center px-1 text-slate-400 hover:text-emerald-300" title="${esc(t("targets.section.addTargetTitle"))}" aria-label="${esc(t("targets.section.addTargetTitle"))}">+</button>
@@ -699,8 +720,9 @@ export function renderTargetsTable(panel, groups, scenarios, cmap) {
           ${dropHintHtml}
           ${buttonsHtml}`;
       }
+      const padStyle = depth > 0 ? ` style="padding-left:${depth * 16}px"` : "";
       grpHead.innerHTML = `<td colspan="${COLS}" class="px-3 py-2">
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2"${padStyle}>
           <input type="checkbox" data-select-group="${sectionId}" class="accent-emerald-500 shrink-0 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="${esc(t("targets.section.selectAllAria", { name: sectionName }))}"${group.items.length === 0 ? " disabled" : ""} />
           ${controlsHtml}
         </div>
@@ -1002,7 +1024,7 @@ function armRenameOutsideCancel() {
   disarmRenameOutsideCancel();
   renameOutsideHandler = (e) => {
     const inside = e.target.closest
-      && e.target.closest("[data-sec-rename-input], [data-sec-rename-save], [data-sec-rename-cancel]");
+      && e.target.closest("[data-sec-rename-input], [data-sec-rename-parent], [data-sec-rename-save], [data-sec-rename-cancel]");
     if (inside) return;
     e.stopPropagation();
     cancelSectionRename();
@@ -1026,130 +1048,9 @@ function sectionNameError(key, name) {
   return t(key, { name, max: SECTION_NAME_MAX });
 }
 
-/**
- * Счётчик длины имени `N/60` (UX §4.2). Длина — по КОДОВЫМ ТОЧКАМ, как в
- * `validateSectionName`: 60 emoji = 60, а не 120.
- *
- * Р-49: `title` задаётся ТОЛЬКО здесь. `data-i18n-title` на `#nsCount`
- * недопустим — `applyStaticI18n()` вызывает `t(key)` БЕЗ параметров и оставил бы
- * в подсказке литералы «{n} из {max}».
- */
-export function updateSectionNameCounter() {
-  const input = $("#nsName");
-  const count = $("#nsCount");
-  if (!input || !count) return;
-  const n = [...input.value].length;
-  const over = n > SECTION_NAME_MAX;
-  count.textContent = `${n}/${SECTION_NAME_MAX}`;
-  count.classList.toggle("text-red-400", over);
-  count.classList.toggle("font-medium", over);
-  count.classList.toggle("text-slate-500", !over);
-  count.setAttribute("title", t("targets.section.nameCounterTitle", { n, max: SECTION_NAME_MAX }));
-}
-
-/** submitting: одна отправка, повторный клик и повторный Enter игнорируются (FR-M-18). */
-function setSectionFormBusy(busy) {
-  const btn = $("#nsAdd");
-  if (btn) {
-    btn.disabled = busy;
-    btn.classList.toggle("opacity-60", busy);
-    btn.classList.toggle("cursor-not-allowed", busy);
-  }
-  const input = $("#nsName");
-  if (input) input.readOnly = busy;
-}
-
-/** Скрыть форму, очистить поле и счётчик. Фокус НЕ трогает (порядок UX §4.3 success). */
-function resetSectionForm() {
-  const form = $("#newSectionForm");
-  if (form) form.classList.add("hidden");
-  const input = $("#nsName");
-  if (input) input.value = "";
-  setSectionFormBusy(false);
-  updateSectionNameCounter();
-}
-
-/** Закрыть форму и вернуть фокус на `#btnNewSection` (UX §4.2, §15.2 п.1). */
-export function closeSectionForm() {
-  resetSectionForm();
-  const btn = $("#btnNewSection");
-  if (btn) btn.focus();
-}
-
-/**
- * Открыть/закрыть inline-форму создания секции (UX §4.1, §15.2 п.1).
- * Взаимное исключение с `#newTargetForm` — PD-18, ставший нормой (§4.1): две
- * открытые формы с разными Enter-обработчиками — гарантированный источник ошибок.
- */
-export function toggleSectionForm() {
-  const form = $("#newSectionForm");
-  if (!form) return;
-  if (!form.classList.contains("hidden")) { closeSectionForm(); return; }
-  const ntForm = $("#newTargetForm");
-  if (ntForm) ntForm.classList.add("hidden");
-  form.classList.remove("hidden");
-  // aria-label задаётся в JS: механизм `data-i18n-*` покрывает только
-  // textContent, placeholder и title (UX §12.2, ключ targets.section.formTitle).
-  form.setAttribute("aria-label", t("targets.section.formTitle"));
-  const input = $("#nsName");
-  if (input) input.value = "";
-  updateSectionNameCounter();
-  if (input) input.focus();
-}
-
-/**
- * Создание секции (UX §4.3, FR-S-4…FR-S-9, AC-4…AC-7).
- *
- * Три барьера ДО запроса: невалидное имя (`validateSectionName`), очевидный
- * дубль по `state.sections`, повторная отправка (`#nsAdd.disabled`). Ни один из
- * них НЕ отменяет серверную валидацию: 409/422 обрабатываются в catch (Р-29).
- */
-export async function submitSectionForm() {
-  const input = $("#nsName");
-  const btn = $("#nsAdd");
-  if (!input || !btn || btn.disabled) return;
-
-  const { name, errorKey } = validateSectionName(input.value);
-  if (errorKey) {
-    // Запрос НЕ отправляется (FR-S-7). Форма открыта, значение сохранено,
-    // фокус в поле + select() — новое имя можно ввести поверх (UX §4.3).
-    toast(sectionNameError(errorKey, name), "err");
-    input.focus();
-    input.select();
-    return;
-  }
-  // Локальная предпроверка дубля (UX §4.3 строка «409»): `lower(trim(name))`.
-  // Сервер остаётся источником истины — состояние БД клиенту не подконтрольно.
-  const lower = name.toLowerCase();
-  if (state.sections.some((s) => String(s.name || "").trim().toLowerCase() === lower)) {
-    toast(t("targets.section.errDuplicate", { name }), "err");
-    input.focus();
-    input.select();
-    return;
-  }
-
-  setSectionFormBusy(true);
-  try {
-    await createSection(name);
-    toast(t("targets.section.created", { name }), "ok");
-    // Порядок по UX §4.3 success: форма скрывается и очищается → таблица
-    // перерисовывается → фокус на #btnNewSection (FR-S-9, MN-п.2). Фокус
-    // выставляется ЯВНО после await: #btnNewSection лежит ВНЕ #targetsPanel,
-    // поэтому шаг 2 loadTargetsView его не сохраняет и не ломает.
-    resetSectionForm();
-    await loadTargetsView();
-    const back = $("#btnNewSection");
-    if (back) back.focus();
-  } catch (e) {
-    // Р-29: классификация ТОЛЬКО по `status`, сырой `detail` не показывается.
-    // `null` (сеть/500) → сообщение из api(); форма открыта, значение сохранено.
-    const key = sectionErrorKey(e && e.status);
-    toast(key ? sectionNameError(key, name) : e.message, "err");
-    setSectionFormBusy(false);
-    input.focus();
-    input.select();
-  }
-}
+// Форма создания секции (счётчик, открытие/закрытие, отправка, выбор родителя)
+// вынесена в targetsSectionForm.js (2.4.0, лимит Р-47 п.3: targets.js ≤ 1500 строк).
+// Функции реэкспортированы выше для app.js (toggleSectionForm и др.).
 
 /**
  * Вход в режим inline-переименования (UX §4.4, PD-17, FR-S-10, AC-8/AC-9).
@@ -1185,7 +1086,7 @@ export function cancelSectionRename() {
 function setRenameBusy(id, busy) {
   const panel = $("#targetsPanel");
   if (!panel) return;
-  for (const attr of ["data-sec-rename-save", "data-sec-rename-cancel"]) {
+  for (const attr of ["data-sec-rename-save", "data-sec-rename-cancel", "data-sec-rename-parent"]) {
     const b = panel.querySelector(secFocusSelector(attr, id));
     if (b) b.disabled = busy;
   }
@@ -1226,9 +1127,28 @@ export async function commitSectionRename(id) {
     input.select();
     return;
   }
+  // 2.4.0: родитель из <select> в строке переименования. Tri-state:
+  // изменился → передаём (null = верхний уровень), не изменился → undefined.
+  const parentSel = panel && panel.querySelector(secFocusSelector("data-sec-rename-parent", id));
+  const currentSection = sectionById(state.sections, id);
+  const currentParentId = currentSection && currentSection.parent_id !== undefined
+    ? currentSection.parent_id : null;
+  let nextParentId = currentParentId;
+  if (parentSel) {
+    const rawParent = parentSel.value;
+    nextParentId = rawParent === "" ? null : Number(rawParent);
+    if (nextParentId !== null && (!Number.isInteger(nextParentId)
+        || !state.sections.some((s) => s.id === nextParentId))) {
+      toast(t("targets.section.errParentInvalid"), "err");
+      input.focus();
+      input.select();
+      return;
+    }
+  }
+  const parentChanged = normSectionId(nextParentId) !== normSectionId(currentParentId);
   setRenameBusy(id, true);
   try {
-    await renameSection(id, name);
+    await renameSection(id, name, parentChanged ? nextParentId : undefined);
     // Режим закрывается ДО перерисовки: иначе loadTargetsView отрисовал бы
     // заголовок группы полем ввода с уже сохранённым именем.
     exitSectionRenameMode();
@@ -1242,7 +1162,13 @@ export async function commitSectionRename(id) {
     // закрытие режима при ошибке было бы ровно той потерей ввода, против
     // которой направлен FR-M-14.
     const key = sectionErrorKey(e && e.status);
-    toast(key ? sectionNameError(key, name) : e.message, "err");
+    let message;
+    if (key === "targets.section.errEmptyName" && parentChanged && e && e.status === 422) {
+      message = t("targets.section.errParentInvalid");
+    } else {
+      message = key ? sectionNameError(key, name) : e.message;
+    }
+    toast(message, "err");
     setRenameBusy(id, false);
     input.focus();
     input.select();
@@ -1270,13 +1196,10 @@ function setSectionOrderBusy(id, busy) {
  * @param {number} delta `-1` — вверх, `1` — вниз
  */
 export async function moveSection(id, delta) {
-  const order = state.sections.map((s) => s.id);
-  const index = order.indexOf(id);
-  if (index < 0) return;                       // секции уже нет (PD-23)
-  const next = movedOrder(order, index, delta);
-  // На границах movedOrder возвращает массив без изменений (ND-п.22) — запрос
-  // не отправляется. Кнопки в крайних положениях и так disabled (UX §4.6).
-  if (next.join(",") === order.join(",")) return;
+  // 2.4.0: перемещение среди СВОИХ сиблингов (поддерево едет целиком).
+  // null — секции нет или она уже на краю группы (ND-п.22): запрос не идёт.
+  const next = moveSectionInTree(state.sections, id, delta);
+  if (!next) return;
 
   setSectionOrderBusy(id, true);
   try {
@@ -1288,6 +1211,7 @@ export async function moveSection(id, delta) {
     // `order_index` (02 §15.3 п.1), поэтому после reorder оно синхронизируется
     // так же, как заголовки групп и `<select>` в строках (FR-S-10).
     syncNewTargetSectionField();
+    syncSectionParentSelect();
     rerenderTargetsPanel(secFocusSelector(delta < 0 ? "data-sec-up" : "data-sec-down", id));
   } catch (e) {
     toast(e.message, "err");
@@ -1437,6 +1361,7 @@ export async function loadTargetsView() {
     // показывало бы старое имя (FR-S-10: новое имя MUST появиться во всех трёх
     // местах). Вызов идемпотентен и дёшев (только innerHTML одного <select>).
     syncNewTargetSectionField();
+    syncSectionParentSelect();
     // Сортировка читается при каждом открытии вкладки (TASK-015 п.6, PD-10):
     // легаси-запись без `v` принимается, мусор → defaultSort() (AC-82).
     state.targetsSort = loadSort();

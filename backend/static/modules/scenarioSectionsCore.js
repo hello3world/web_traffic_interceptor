@@ -9,16 +9,83 @@
  */
 
 /**
+ * Плоский список секций → дерево в порядке DFS (2.4.0, вложенные секции).
+ * Дубликат `orderSectionsTree` из targetsCore.js: модуль обязан оставаться
+ * без импортов (NFR-6), поэтому алгоритм продублирован, а не импортирован.
+ * Порядок сиблингов — `(order_index, id)`; дети идут сразу после родителя.
+ * Секция с несуществующим `parent_id` (или ссылкой на себя) считается корневой,
+ * циклы обходятся через `visited` — ни одна секция не теряется.
+ *
+ * @param {Array<{id:number,name:string,order_index:number,parent_id?:number|null}>} sections
+ * @returns {Array<object>} НОВЫЙ массив узлов `{...section, parent_id, depth,
+ *   has_children, sibling_index, sibling_count}`; входы не мутируются.
+ */
+export function orderSectionsTree(sections) {
+  const list = Array.isArray(sections) ? sections : [];
+  const byId = new Map();
+  for (const s of list) {
+    if (s && s.id !== null && s.id !== undefined && !byId.has(s.id)) byId.set(s.id, s);
+  }
+  if (byId.size === 0) return [];
+
+  const sortSiblings = (arr) => arr.slice().sort((a, b) => {
+    const byOrder = (a?.order_index ?? 0) - (b?.order_index ?? 0);
+    if (byOrder !== 0) return byOrder;
+    return (a?.id ?? 0) - (b?.id ?? 0);
+  });
+  const childrenOf = new Map();
+  const roots = [];
+  for (const s of byId.values()) {
+    const raw = s.parent_id === undefined ? null : s.parent_id;
+    if (raw === null || raw === s.id || !byId.has(raw)) roots.push(s);
+    else {
+      if (!childrenOf.has(raw)) childrenOf.set(raw, []);
+      childrenOf.get(raw).push(s);
+    }
+  }
+
+  const nodes = [];
+  const visited = new Set();
+  const visit = (candidates, depth) => {
+    const siblings = sortSiblings(candidates).filter((n) => !visited.has(n.id));
+    siblings.forEach((section, index) => {
+      if (visited.has(section.id)) return;
+      visited.add(section.id);
+      const raw = section.parent_id === undefined ? null : section.parent_id;
+      const effectiveParent = raw !== null && raw !== section.id && byId.has(raw) ? raw : null;
+      const kids = (childrenOf.get(section.id) || []).filter((c) => !visited.has(c.id));
+      nodes.push({
+        ...section,
+        parent_id: effectiveParent,
+        depth,
+        has_children: kids.length > 0,
+        sibling_index: index,
+        sibling_count: siblings.length,
+      });
+      if (kids.length) visit(kids, depth + 1);
+    });
+  };
+  visit(roots, 0);
+  // Циклы без корня: обходим остаток как корневые (visited не даст зациклиться).
+  const rest = sortSiblings([...byId.values()].filter((s) => !visited.has(s.id)));
+  if (rest.length) visit(rest, 0);
+  return nodes;
+}
+
+/**
  * Группировка сценариев по секциям для рендера N+1 групп
  * (зеркало `groupTargetsBySection` без клиентской сортировки: у вкладки
  * «Сценарии» сортировки колонок нет, порядок внутри группы = порядок API).
+ * С 2.4.0 группы идут в DFS-порядке дерева секций и несут метаданные
+ * вложенности (`parent_id`, `depth`, `has_children`, `sibling_index`,
+ * `sibling_count`) для отступов, стрелок и сворачивания поддеревьев.
  *
  * @param {Array<object>} scenarios сценарии в серверном порядке
- * @param {Array<{id:number,name:string,order_index:number}>} sections секции
+ * @param {Array<{id:number,name:string,order_index:number,parent_id?:number|null}>} sections секции
  * @returns {Array<{id: number|null, name: string|null, items: object[]}>}
- *   порядок групп = `order_index` (при равенстве — `id`); группа «Без секции»
- *   (`id: null`) — ВСЕГДА последняя и присутствует ВСЕГДА, если секций больше
- *   нуля, даже когда `items` пуст.
+ *   порядок групп = DFS дерева (`order_index`, при равенстве — `id`);
+ *   группа «Без секции» (`id: null`) — ВСЕГДА последняя и присутствует ВСЕГДА,
+ *   если секций больше нуля, даже когда `items` пуст.
  *
  * Сценарий, чей `section_id` отсутствует в списке секций, попадает в «Без
  * секции» — устойчивость к рассинхрону двух запросов (образец ND-п.13).
@@ -40,16 +107,21 @@ export function groupScenariosBySection(scenarios, sections) {
     return [{ id: null, name: null, items: list.slice() }];
   }
 
-  const ordered = sections.slice().sort((a, b) => {
-    const byOrder = (a?.order_index ?? 0) - (b?.order_index ?? 0);
-    if (byOrder !== 0) return byOrder;
-    return (a?.id ?? 0) - (b?.id ?? 0);
-  });
+  const ordered = orderSectionsTree(sections);
 
   const byId = new Map();
   const groups = [];
   for (const section of ordered) {
-    const group = { id: section.id, name: section.name, items: [] };
+    const group = {
+      id: section.id,
+      name: section.name,
+      parent_id: section.parent_id,
+      depth: section.depth,
+      has_children: section.has_children,
+      sibling_index: section.sibling_index,
+      sibling_count: section.sibling_count,
+      items: [],
+    };
     byId.set(section.id, group);
     groups.push(group);
   }

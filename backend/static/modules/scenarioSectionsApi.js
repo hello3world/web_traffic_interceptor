@@ -44,9 +44,11 @@ async function send(sectionRequest) {
 }
 
 /**
- * Форма секции сценариев в ответах API: ровно четыре ключа (образец sections).
+ * Форма секции сценариев в ответах API: ровно пять ключей (с 2.4.0 —
+ * `parent_id`, миграция 006; образец sections). `parent_id === null` —
+ * секция верхнего уровня.
  *
- * @typedef {{id: number, name: string, order_index: number, created_at: string}} ScenarioSection
+ * @typedef {{id: number, name: string, order_index: number, parent_id: number|null, created_at: string}} ScenarioSection
  */
 
 /**
@@ -65,22 +67,32 @@ export async function loadScenarioSections() {
  * символы). Клиентская предпроверка серверную не отменяет.
  *
  * @param {string} name имя секции
+ * @param {number|null} [parentId=null] родительская секция (2.4.0); `null` —
+ *   верхний уровень (ключ `parent_id` не отправляется)
  * @returns {Promise<ScenarioSection>} созданная секция
  */
-export async function createScenarioSection(name) {
-  return send(() => api("/api/scenario-sections", { method: "POST", body: JSON.stringify({ name }) }));
+export async function createScenarioSection(name, parentId = null) {
+  const body = parentId === null || parentId === undefined ? { name } : { name, parent_id: parentId };
+  return send(() => api("/api/scenario-sections", { method: "POST", body: JSON.stringify(body) }));
 }
 
 /**
- * Переименовать секцию. `id` и `order_index` не меняются, привязки сценариев
- * сохраняются. Отказы: 404, 409, 422.
+ * Переименовать/перенести секцию. `id` и `order_index` не меняются, привязки
+ * сценариев сохраняются. Отказы: 404, 409, 422 (в т.ч. `422 parent section is
+ * invalid` при цикле/чужом родителе).
+ *
+ * `parentId` — tri-state (2.4.0): `undefined` — не менять, `null` — на верхний
+ * уровень, число — перенос в подсекцию.
  *
  * @param {number} id идентификатор секции
  * @param {string} name новое имя
+ * @param {number|null} [parentId] новый родитель; `undefined` — не менять
  * @returns {Promise<ScenarioSection>} обновлённая секция
  */
-export async function renameScenarioSection(id, name) {
-  return send(() => api(`/api/scenario-sections/${id}`, { method: "PUT", body: JSON.stringify({ name }) }));
+export async function renameScenarioSection(id, name, parentId) {
+  const body = { name };
+  if (parentId !== undefined) body.parent_id = parentId;
+  return send(() => api(`/api/scenario-sections/${id}`, { method: "PUT", body: JSON.stringify(body) }));
 }
 
 /**

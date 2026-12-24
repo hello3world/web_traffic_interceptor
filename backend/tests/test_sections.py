@@ -274,9 +274,9 @@ class TestMigration002Registry:
 
         # MIGRATIONS append-only: прежние версии при этом не пострадали (И-14).
         # Список растёт с новыми миграциями: 004 — target_rename_cascade,
-        # 005 — scenario_sections (секции сценариев).
+        # 005 — scenario_sections (секции сценариев), 006 — nested_sections.
         all_rows = await conn.fetch("SELECT version FROM schema_migrations")
-        assert sorted(row["version"] for row in all_rows) == [1, 2, 3, 4, 5]
+        assert sorted(row["version"] for row in all_rows) == [1, 2, 3, 4, 5, 6]
 
 
 # --------------------------------------------------------------------------
@@ -778,8 +778,8 @@ class TestSectionsHttpContract:
         assert [s["id"] for s in body] == [first, second, third]
         assert [s["order_index"] for s in body] == [0, 1, 2]
         for section in body:
-            # Ключи РОВНО {id, name, order_index, created_at} — без «лишних» колонок.
-            assert set(section) == {"id", "name", "order_index", "created_at"}
+            # Ключи РОВНО {id, name, order_index, parent_id, created_at} — без «лишних» колонок.
+            assert set(section) == {"id", "name", "order_index", "parent_id", "created_at"}
             assert isinstance(section["id"], int)
             assert isinstance(section["name"], str)
             assert isinstance(section["order_index"], int)
@@ -1222,7 +1222,7 @@ class TestSectionOrderIndex:
         assert [s["id"] for s in body] == [c, a, b]
         assert [s["order_index"] for s in body] == [0, 1, 2]
         for section in body:
-            assert set(section) == {"id", "name", "order_index", "created_at"}
+            assert set(section) == {"id", "name", "order_index", "parent_id", "created_at"}
         expected = [(c, 0), (a, 1), (b, 2)]
         assert [(row["id"], row["order_index"]) for row in await _sections_in_order()] == expected
 
@@ -1474,3 +1474,159 @@ class TestInternalRulesPayloadInvariant:
         # Форма бакета и направления — та же, что и до фичи (И-3).
         assert set(services._new_bucket()) == _BUCKET_KEYS
         assert set(services._empty_dir()) == _DIRECTION_KEYS
+
+
+# --------------------------------------------------------------------------
+# Вложенные секции целей (2.4.0, миграция 006): parent_id
+# --------------------------------------------------------------------------
+class TestNestedSectionsHttpContract:
+    """Вложенность секций целей: создание с родителем, перепривязка, циклы."""
+
+    async def test_create_nested_and_list_exposes_parent_id(self, client):
+        qa = await client.post("/api/sections", json={"name": "QA"})
+        assert qa.status_code == 200, qa.text
+        qa_id = qa.json()["id"]
+        page = await client.post("/api/sections", json={"name": "Checkout", "parent_id": qa_id})
+        assert page.status_code == 200, page.text
+        page_id = page.json()["id"]
+        block = await client.post(
+            "/api/sections", json={"name": "Cart Block", "parent_id": page_id}
+        )
+        assert block.status_code == 200, block.text
+
+        assert qa.json()["parent_id"] is None
+        assert page.json()["parent_id"] == qa_id
+        assert block.json()["parent_id"] == page_id
+
+        listed = (await client.get("/api/sections")).json()
+        by_name = {s["name"]: s for s in listed}
+        assert by_name["QA"]["parent_id"] is None
+        assert by_name["Checkout"]["parent_id"] == qa_id
+        assert by_name["Cart Block"]["parent_id"] == page_id
+        assert [s["order_index"] for s in listed] == [0, 1, 2]
+
+    async def test_create_with_unknown_parent_422(self, client):
+        resp = await client.post("/api/sections", json={"name": "Orphan", "parent_id": 999999})
+        assert resp.status_code == 422, resp.text
+        detail = resp.json()["detail"]
+        assert isinstance(detail, str)
+        assert detail == "parent section not found"
+        conn = await database.get_db()
+        assert await conn.fetchval("SELECT COUNT(*) FROM sections") == 0
+
+    async def test_rename_keeps_parent_and_reparent_moves(self, client):
+        qa = (await client.post("/api/sections", json={"name": "QA"})).json()
+        page = (
+            await client.post("/api/sections", json={"name": "Checkout", "parent_id": qa["id"]})
+        ).json()
+        other = (await client.post("/api/sections", json={"name": "Other"})).json()
+
+        # PUT без parent_id — родитель не меняется (три состояния exclude_unset).
+        renamed = await client.put(f"/api/sections/{page['id']}", json={"name": "Checkout v2"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Checkout v2"
+        assert renamed.json()["parent_id"] == qa["id"]
+
+        # PUT с parent_id → перепривязка под другого родителя.
+        moved = await client.put(
+            f"/api/sections/{page['id']}",
+            json={"name": "Checkout v2", "parent_id": other["id"]},
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["parent_id"] == other["id"]
+
+        # PUT с parent_id: null → верхний уровень.
+        promoted = await client.put(
+            f"/api/sections/{page['id']}",
+            json={"name": "Checkout v2", "parent_id": None},
+        )
+        assert promoted.status_code == 200, promoted.text
+        assert promoted.json()["parent_id"] is None
+
+    async def test_reparent_cycle_rejected_422(self, client):
+        qa = (await client.post("/api/sections", json={"name": "QA"})).json()
+        page = (
+            await client.post("/api/sections", json={"name": "Page", "parent_id": qa["id"]})
+        ).json()
+        block = (
+            await client.post("/api/sections", json={"name": "Block", "parent_id": page["id"]})
+        ).json()
+
+        # Родитель = сама секция.
+        self_resp = await client.put(
+            f"/api/sections/{qa['id']}", json={"name": "QA", "parent_id": qa["id"]}
+        )
+        assert self_resp.status_code == 422, self_resp.text
+        assert isinstance(self_resp.json()["detail"], str)
+
+        # Родитель = прямой и более глубокий потомок.
+        for descendant in (page["id"], block["id"]):
+            resp = await client.put(
+                f"/api/sections/{qa['id']}",
+                json={"name": "QA", "parent_id": descendant},
+            )
+            assert resp.status_code == 422, f"descendant={descendant}: {resp.text}"
+            assert isinstance(resp.json()["detail"], str)
+
+        # Состояние не изменилось после отклонённых попыток.
+        listed = (await client.get("/api/sections")).json()
+        by_name = {s["name"]: s for s in listed}
+        assert by_name["QA"]["parent_id"] is None
+        assert by_name["Page"]["parent_id"] == qa["id"]
+        assert by_name["Block"]["parent_id"] == page["id"]
+
+    async def test_reparent_unknown_parent_422_and_404_precedence(self, client):
+        section = (await client.post("/api/sections", json={"name": "QA"})).json()
+
+        unknown = await client.put(
+            f"/api/sections/{section['id']}",
+            json={"name": "QA", "parent_id": 999999},
+        )
+        assert unknown.status_code == 422, unknown.text
+        assert unknown.json()["detail"] == "parent section not found"
+
+        # 404 ресурса пути проверяется ДО валидации имени и родителя.
+        missing = await client.put("/api/sections/999999", json={"name": "", "parent_id": 999999})
+        assert missing.status_code == 404, missing.text
+        assert missing.json()["detail"] == "section not found"
+
+    async def test_delete_parent_promotes_children_and_keeps_targets(self, client):
+        qa = (await client.post("/api/sections", json={"name": "QA"})).json()
+        page = (
+            await client.post("/api/sections", json={"name": "Page", "parent_id": qa["id"]})
+        ).json()
+        await _create_target("WS1")
+        await _create_target("WS2")
+        await _bind_section("WS1", page["id"])
+        await _bind_section("WS2", qa["id"])
+
+        deleted = await client.delete(f"/api/sections/{qa['id']}")
+        assert deleted.status_code == 200, deleted.text
+        # released считает только цели, привязанные напрямую к удаляемой секции.
+        assert deleted.json() == {"ok": True, "released": 1}
+
+        # Дочерняя секция жива и поднята на верхний уровень; цель в ней цела.
+        listed = (await client.get("/api/sections")).json()
+        assert [s["id"] for s in listed] == [page["id"]]
+        assert listed[0]["parent_id"] is None
+        assert listed[0]["order_index"] == 0
+        assert await _section_id_of("WS1") == page["id"]
+        assert await _section_id_of("WS2") is None
+
+    async def test_reorder_flat_permutation_preserves_parents(self, client):
+        qa = (await client.post("/api/sections", json={"name": "QA"})).json()
+        page = (
+            await client.post("/api/sections", json={"name": "Page", "parent_id": qa["id"]})
+        ).json()
+        other = (await client.post("/api/sections", json={"name": "Other"})).json()
+
+        resp = await client.put(
+            "/api/sections/reorder",
+            json={"order": [other["id"], qa["id"], page["id"]]},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert [s["id"] for s in body] == [other["id"], qa["id"], page["id"]]
+        by_id = {s["id"]: s for s in body}
+        assert by_id[qa["id"]]["parent_id"] is None
+        assert by_id[page["id"]]["parent_id"] == qa["id"]

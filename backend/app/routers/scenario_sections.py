@@ -51,6 +51,8 @@ async def api_create_scenario_section(payload: ScenarioSectionCreate):
     except crud.SectionNameConflictError as exc:
         # lower(btrim(name)) уникально — «Auth», «auth» и « AUTH » одно имя.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except crud.SectionParentInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Без имени в логе: имя — пользовательские данные.
     logger.info("scenario section %s: id=%d", "created", created["id"])
     return created
@@ -89,6 +91,8 @@ async def api_rename_scenario_section(section_id: int, payload: ScenarioSectionR
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except crud.SectionNameConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except crud.SectionParentInvalidError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     logger.info("scenario section %s: id=%d", "renamed", updated["id"])
     return updated
 

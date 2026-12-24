@@ -38,11 +38,26 @@ def _sql_005() -> str:
     raise AssertionError("миграция 005 отсутствует в MIGRATIONS")
 
 
+def _sql_006() -> str:
+    """SQL миграции 006 — восстанавливает parent_id после удаления таблицы."""
+    for version, _name, sql in database.MIGRATIONS:
+        if version == 6:
+            return sql
+    raise AssertionError("миграция 006 отсутствует в MIGRATIONS")
+
+
 async def _run_005() -> None:
     """Выполнить SQL 005 одной транзакцией — как это делает init_db()."""
     pool = await database.get_db()
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(_sql_005())
+
+
+async def _run_006() -> None:
+    """Выполнить SQL 006 (идемпотентно): вернуть parent_id и индекс."""
+    pool = await database.get_db()
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(_sql_006())
 
 
 async def _drop_005_objects() -> None:
@@ -97,9 +112,12 @@ async def _restore_005_after_test():
     fresh_db (conftest) очищает только строки; схему между тестами никто не
     пересоздаёт (реестр schema_migrations считает 005 применённой). Без этой
     фикстуры тест, удаливший колонку/таблицу, ломал бы схему всем следующим.
+    После 005 повторно применяется идемпотентная 006: пересозданная
+    _run_005() таблица scenario_sections не содержит parent_id (2.4.0).
     """
     yield
     await _run_005()
+    await _run_006()
 
 
 # --------------------------------------------------------------------------
@@ -116,12 +134,13 @@ class TestMigration005Registry:
         assert row["applied_at"] is not None
 
     async def test_migrations_registry_append_only(self):
-        """Предыдущие версии не изменены: 005 — последняя, порядок возрастает."""
+        """Предыдущие версии не изменены: порядок возрастает, имена стабильны."""
         versions = [v for v, _name, _sql in database.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5]
+        assert versions == [1, 2, 3, 4, 5, 6]
         names = {v: name for v, name, _sql in database.MIGRATIONS}
         assert names[4] == "target_rename_cascade"
         assert names[5] == "scenario_sections"
+        assert names[6] == "nested_sections"
 
 
 # --------------------------------------------------------------------------

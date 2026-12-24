@@ -65,9 +65,10 @@ class TestMigrationIdempotency:
         ОБНОВЛЕНО в TASK-002 (К-3, PY-п.29): в MIGRATIONS добавлена версия 2
         ``sections``; при консолидации подмены — версия 3 ``rules_to_scenarios``;
         при переименовании целей — версия 4 ``target_rename_cascade``;
-        при группировке сценариев — версия 5 ``scenario_sections``.
+        при группировке сценариев — версия 5 ``scenario_sections``;
+        вложенные секции — версия 6 ``nested_sections``.
         Тест НЕ удалён и НЕ ослаблен: проверяется нормативное «множество
-        версий = {1, 2, 3, 4, 5}, дублей нет, каждая версия встречается ровно
+        версий = {1, 2, 3, 4, 5, 6}, дублей нет, каждая версия встречается ровно
         один раз» плюс соответствие версий именам миграций.
         """
         # fresh_db уже выполнил init_db() один раз; два вызова ниже —
@@ -78,11 +79,11 @@ class TestMigrationIdempotency:
         conn = await database.get_db()
         rows = await conn.fetch("SELECT version, name FROM schema_migrations ORDER BY version")
         versions = [row["version"] for row in rows]
-        # Множество версий ровно {1, 2, 3, 4, 5}.
-        assert set(versions) == {1, 2, 3, 4, 5}
+        # Множество версий ровно {1, 2, 3, 4, 5, 6}.
+        assert set(versions) == {1, 2, 3, 4, 5, 6}
         # Дублей нет: каждая версия встречается ровно один раз.
         assert len(versions) == len(set(versions))
-        assert versions == [1, 2, 3, 4, 5]
+        assert versions == [1, 2, 3, 4, 5, 6]
         # Имена миграций соответствуют версиям.
         assert {row["version"]: row["name"] for row in rows} == {
             1: "scenarios",
@@ -90,6 +91,7 @@ class TestMigrationIdempotency:
             3: "rules_to_scenarios",
             4: "target_rename_cascade",
             5: "scenario_sections",
+            6: "nested_sections",
         }
 
 
@@ -268,3 +270,53 @@ class TestLegacySchemaCodeFrozen:
         """Блоки rules удалены из SCHEMA/_migrate (миграция 003, Variant B)."""
         assert "rules" not in database.SCHEMA
         assert "rules" not in inspect.getsource(database._migrate)
+
+
+# --------------------------------------------------------------------------
+# Миграция 006: вложенные секции (parent_id, self-FK ON DELETE SET NULL)
+# --------------------------------------------------------------------------
+class TestNestedSectionsSchema:
+    async def test_parent_id_columns_indexes_and_fk_set_null(self):
+        """parent_id nullable, FK ON DELETE SET NULL ('n'), индексы созданы."""
+        conn = await database.get_db()
+        for table, index, fk_name in (
+            ("sections", "idx_sections_parent", "sections_parent_id_fkey"),
+            (
+                "scenario_sections",
+                "idx_scenario_sections_parent",
+                "scenario_sections_parent_id_fkey",
+            ),
+        ):
+            nullable = await conn.fetchval(
+                "SELECT is_nullable FROM information_schema.columns "
+                "WHERE table_name = $1 AND column_name = 'parent_id'",
+                table,
+            )
+            assert nullable == "YES", f"{table}.parent_id не создан"
+            exists = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", index)
+            assert exists, f"индекс {index} не создан"
+            row = await conn.fetchrow(
+                "SELECT confdeltype::text AS del FROM pg_constraint WHERE conname = $1",
+                fk_name,
+            )
+            assert row is not None, f"FK {fk_name} не создан"
+            assert row["del"] == "n", f"FK {fk_name} должен быть ON DELETE SET NULL"
+
+    async def test_delete_parent_promotes_children_without_losing_data(self):
+        """Удаление родителя поднимает дочерние секции наверх (SET NULL)."""
+        conn = await database.get_db()
+        parent = await conn.fetchval(
+            "INSERT INTO sections (name, order_index) VALUES ('QA', 0) RETURNING id"
+        )
+        child = await conn.fetchval(
+            "INSERT INTO sections (name, order_index, parent_id) VALUES ('Page', 1, $1) RETURNING id",
+            parent,
+        )
+        await conn.execute(
+            "INSERT INTO settings (socket, url_match, section_id) VALUES ('WS1', '/ws1', $1)",
+            child,
+        )
+        await conn.execute("DELETE FROM sections WHERE id = $1", parent)
+        assert await conn.fetchval("SELECT COUNT(*) FROM sections") == 1
+        assert await conn.fetchval("SELECT parent_id FROM sections WHERE id = $1", child) is None
+        assert await conn.fetchval("SELECT section_id FROM settings WHERE socket = 'WS1'") == child
