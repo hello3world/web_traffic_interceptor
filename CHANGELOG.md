@@ -14,6 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.6.0] - 2026-12-29
+
+### Added
+
+- **Scenario cloning on the Scenarios tab.** Every scenario card now has a
+  selection checkbox (also inside section groups; clicking it does not open the
+  editor or start drag-and-drop). Selecting one or more scenarios shows an
+  action panel at the top of the Scenarios tab with the selected count, a
+  «Clone» button and «Clear selection». Cloning reads each selected scenario
+  (`GET /api/scenarios/{id}`) and creates a copy via `POST /api/scenarios` with
+  the same description, target, section and rules (order preserved); the copy
+  is always inactive and its name gets a visible ` (cloned)` suffix, with
+  ` (cloned 2)`, ` (cloned 3)`… on name collisions (including multiple clones
+  in one batch). Per-scenario failures do not abort the rest; a summary toast
+  reports created/failed counts and the list reloads with the selection
+  cleared. New i18n keys `scen.mass.*` / `scen.clone.*` in ru/en; selection
+  lives in `state.scenarioSelection` and is pruned on list reload or deletion
+  and cleared on tab switch.
+
 ## [2.5.0] - 2026-12-24
 
 ### Added

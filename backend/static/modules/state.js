@@ -32,6 +32,8 @@ export const state = {
   scenarioSections: [], // [{id, name, order_index, created_at}] в серверном порядке
   renamingScenarioSectionId: null, // id секции сценариев в режиме inline-переименования — для Esc
   collapsedScenarioSections: new Set(), // ключи свёрнутых групп ("none" / строка id)
+  // 2.6.0: id выбранных сценариев для массового клонирования (источник истины).
+  scenarioSelection: new Set(),
 };
 
 // Registry for tab render callbacks (set by app.js to avoid circular deps).
@@ -54,6 +56,8 @@ export function setTab(name) {
   // targetDrafts намеренно НЕ очищается: черновики обязаны пережить переход
   // туда-обратно (UX §15.3 п.9, И-9 п.5).
   if (name !== "targets") state.targetSelection.clear();
+  // 2.6.0: уход с вкладки «Сценарии» снимает мультивыбор (по аналогии с целями).
+  if (name !== "scenarios") state.scenarioSelection.clear();
   document.querySelectorAll(".tab-btn").forEach((b) => {
     const active = b.dataset.tab === name;
     b.classList.toggle("bg-panel2", active);

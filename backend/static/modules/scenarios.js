@@ -24,6 +24,10 @@ import {
   appendScenarioKbdHint, deferScenarioRerenderIfDragging, exitScenarioSectionRenameMode,
   syncScenarioSectionParentSelect,
 } from "./scenarioSections.js";
+import {
+  initScenariosMass, scenarioSelectCheckbox, syncScenarioSelectionUI,
+  pruneScenarioSelectionState,
+} from "./scenariosMass.js";
 
 // DI (паттерн targetsRename.js): scenarioSections.js НЕ импортирует этот модуль,
 // функции представления инжектируются здесь на уровне модуля (hoisted). Ребро
@@ -34,6 +38,8 @@ initScenarioSections({
   renderScenarioCard: scenarioRow,
   openScenarioEditor,
 });
+// 2.6.0: мультивыбор и клонирование сценариев (образец targetsMass.js).
+initScenariosMass({ loadScenariosView });
 
 // Переходные бейджи «применяется…» после активации (UX §6.1.2): id → таймер.
 const applyingTimers = new Map();
@@ -104,8 +110,10 @@ function scenarioRow(s) {
   const row = el("div", `bg-panel2 border ${active ? "border-emerald-500/40" : "border-edge"} rounded-md px-3 py-2 cursor-pointer hover:border-slate-500 transition-colors`);
   row.dataset.scenId = String(s.id); // якорь DnD и возврата фокуса (2.2.0)
 
-  // --- Строка 1: статус-бейдж, имя, бейдж цели + WS/HTTP, счётчик правил ---
+  // --- Строка 1: чекбокс выбора, статус-бейдж, имя, бейдж цели + WS/HTTP, счётчик правил ---
   const line1 = el("div", "flex flex-wrap items-center gap-2");
+  // 2.6.0: чекбокс мультивыбора (клик не открывает редактор и не запускает DnD).
+  line1.appendChild(scenarioSelectCheckbox(s));
   // Ручка ⠿ — только при наличии секций: плоский список остаётся прежним.
   if (state.scenarioSections.length > 0) {
     line1.insertAdjacentHTML("beforeend", scenarioDragHandleHtml(s));
@@ -230,6 +238,8 @@ async function deleteScenario(s) {
     await api(`/api/scenarios/${s.id}`, { method: "DELETE" });
     const timer = applyingTimers.get(s.id);
     if (timer) { clearTimeout(timer); applyingTimers.delete(s.id); }
+    // 2.6.0: удалённый сценарий убирается из выбора до перезагрузки списка.
+    state.scenarioSelection.delete(s.id);
     toast(t("scen.deleted", { name: s.name }));
     loadScenariosView(); // после успеха список перезагружается
   } catch (e) {
@@ -302,6 +312,8 @@ export function renderScenariosList() {
   panel.appendChild(card);
   // Клавиатурная подсказка — одна на список, только когда есть ручки ⠿.
   if (state.scenarioSections.length > 0 && items.length) appendScenarioKbdHint(panel);
+  // 2.6.0: панель массовых действий — первым ребёнком панели, до карточки.
+  syncScenarioSelectionUI();
 }
 
 // ---------------------------------------------------------------------------
@@ -329,6 +341,8 @@ export async function loadScenariosView() {
     state.scenarios = scenarios;
     state.messagesData = messages;
     state.scenarioSections = sections;
+    // 2.6.0: выбор чистится от исчезнувших сценариев (перезагрузка списка).
+    pruneScenarioSelectionState(scenarios);
     // 2.4.0: селект родителя в форме секции синхронизируется после загрузки
     // (выбор сохраняется, если секция ещё существует — как в targets.js).
     syncScenarioSectionParentSelect();
@@ -337,6 +351,7 @@ export async function loadScenariosView() {
     renderScenariosList();
   } catch (e) {
     state.scenarios = [];
+    pruneScenarioSelectionState([]);
     renderBanner(0);
     card.innerHTML = `<div class="text-red-400 text-sm flex items-center gap-3">${esc(t("common.loadError", { err: e.message }))}<button onclick="loadScenariosView()" class="text-xs px-2 py-1 rounded bg-panel2 border border-edge hover:border-emerald-500 hover:text-emerald-300">${esc(t("common.retry"))}</button></div>`;
   }

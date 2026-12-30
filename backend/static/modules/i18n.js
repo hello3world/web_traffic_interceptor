@@ -212,6 +212,19 @@ const I18N = {
     "scen.section.deletedEmpty": "Секция «{name}» удалена.",
     "scen.section.selectTitle": "Секция сценария {name}",
 
+    // --- Мультивыбор и клонирование сценариев (2.6.0) ---
+    "scen.mass.selectRowAria": "Выбрать сценарий «{name}»",
+    "scen.mass.panelAria": "Действия со сценариями",
+    "scen.mass.selectedCount": "Выбрано сценариев: {n}",
+    "scen.mass.clone": "Клонировать",
+    "scen.mass.cloneTitle": "Клонировать выбранные сценарии",
+    "scen.mass.cloning": "Клонирование…",
+    "scen.mass.clear": "Снять выделение",
+    "scen.mass.cloneDone": "Создано клонов: {n}.",
+    "scen.mass.cloneFailed": "Создано клонов: {ok}. Не удалось клонировать: {failed} — {names}.",
+    "scen.clone.suffix": " (cloned)",
+    "scen.clone.suffixNumbered": " (cloned {n})",
+
     "form.type": "Тип",
     "form.setKeyOpt": "set_key (по ключу)",
     "form.replaceOpt": "replace (по значению)",
@@ -637,6 +650,19 @@ const I18N = {
     "scen.section.deletedReleased": "Section \"{name}\" deleted. Scenarios ({count}) moved to \"No section\".",
     "scen.section.deletedEmpty": "Section \"{name}\" deleted.",
     "scen.section.selectTitle": "Section of scenario {name}",
+
+    // --- Scenario multi-select and cloning (2.6.0) ---
+    "scen.mass.selectRowAria": "Select scenario \"{name}\"",
+    "scen.mass.panelAria": "Scenario actions",
+    "scen.mass.selectedCount": "Scenarios selected: {n}",
+    "scen.mass.clone": "Clone",
+    "scen.mass.cloneTitle": "Clone selected scenarios",
+    "scen.mass.cloning": "Cloning…",
+    "scen.mass.clear": "Clear selection",
+    "scen.mass.cloneDone": "Clones created: {n}.",
+    "scen.mass.cloneFailed": "Clones created: {ok}. Failed to clone: {failed} — {names}.",
+    "scen.clone.suffix": " (cloned)",
+    "scen.clone.suffixNumbered": " (cloned {n})",
 
     "form.type": "Type",
     "form.setKeyOpt": "set_key (by key)",
