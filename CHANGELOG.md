@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [`pyproject.toml`](pyproject.toml) `[project].version` in sync.
 > Never edit or delete existing entries — only add new ones on top.
 
+## [2.6.1] - 2026-12-30
+
+### Changed
+
+- **One-line scenario cards on the Scenarios tab.** Each scenario row is now a
+  single line: selection checkbox, drag handle, status badge, name and
+  description on the left; target/kind badges, rules count and the controls
+  (activate toggle, edit ✎, delete ✕) at the end of the same line. Name,
+  description and target badge truncate with tooltips instead of wrapping, so
+  the list stays compact both in the flat view and inside section groups.
+
 ## [2.6.0] - 2026-12-29
 
 ### Added

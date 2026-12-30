@@ -110,26 +110,41 @@ function scenarioRow(s) {
   const row = el("div", `bg-panel2 border ${active ? "border-emerald-500/40" : "border-edge"} rounded-md px-3 py-2 cursor-pointer hover:border-slate-500 transition-colors`);
   row.dataset.scenId = String(s.id); // якорь DnD и возврата фокуса (2.2.0)
 
-  // --- Строка 1: чекбокс выбора, статус-бейдж, имя, бейдж цели + WS/HTTP, счётчик правил ---
-  const line1 = el("div", "flex flex-wrap items-center gap-2");
+  // 2.6.1: карточка сценария — ОДНА строка: слева выбор/статус/имя/описание,
+  // справа бейджи, счётчик правил и контролы (тумблер ✎ ✕) в конце строки.
+  // Описание усекается (`flex-1 min-w-0 truncate`), поэтому строка не переносится.
+  const line = el("div", "flex items-center gap-2 min-w-0");
   // 2.6.0: чекбокс мультивыбора (клик не открывает редактор и не запускает DnD).
-  line1.appendChild(scenarioSelectCheckbox(s));
+  line.appendChild(scenarioSelectCheckbox(s));
   // Ручка ⠿ — только при наличии секций: плоский список остаётся прежним.
   if (state.scenarioSections.length > 0) {
-    line1.insertAdjacentHTML("beforeend", scenarioDragHandleHtml(s));
+    line.insertAdjacentHTML("beforeend", scenarioDragHandleHtml(s));
   }
-  line1.appendChild(statusBadge(s));
-  const name = el("span", "text-sm font-medium text-white");
+  line.appendChild(statusBadge(s));
+  const name = el("span", "text-sm font-medium text-white truncate max-w-[220px] min-w-0");
   name.textContent = s.name; // безопасный рендер пользовательского текста (арх. §11)
-  line1.appendChild(name);
+  name.title = s.name;
+  line.appendChild(name);
 
-  const right = el("span", "ml-auto flex flex-wrap items-center gap-2");
+  // Описание — в той же строке, усекается; без него распорка держит правую
+  // группу у правого края.
+  if (s.description) {
+    const desc = el("div", "flex-1 min-w-0 text-xs text-slate-500 truncate");
+    desc.textContent = s.description; // безопасный рендер (арх. §11)
+    desc.title = s.description;
+    line.appendChild(desc);
+  } else {
+    line.appendChild(el("div", "flex-1"));
+  }
+
+  const right = el("span", "ml-auto flex items-center gap-2 min-w-0");
   const tgt = state.targetsByName[s.socket];
   if (tgt) {
     const kind = tgt.kind || "ws";
-    const tBadge = el("span", `px-2 py-0.5 rounded border text-xs font-medium ${nameBadge(s.socket)}`);
+    const tBadge = el("span", `px-2 py-0.5 rounded border text-xs font-medium truncate max-w-[160px] min-w-0 ${nameBadge(s.socket)}`);
     tBadge.textContent = s.socket;
-    const kBadge = el("span", `px-1.5 py-0.5 rounded border text-xs ${KIND_BADGE[kind] || KIND_BADGE.ws}`);
+    tBadge.title = s.socket;
+    const kBadge = el("span", `px-1.5 py-0.5 rounded border text-xs shrink-0 ${KIND_BADGE[kind] || KIND_BADGE.ws}`);
     kBadge.textContent = KIND_LABEL[kind] || "WS";
     right.append(tBadge, kBadge);
   } else {
@@ -140,21 +155,10 @@ function scenarioRow(s) {
     miss.title = s.socket;
     right.appendChild(miss);
   }
-  right.appendChild(el("span", "text-xs text-slate-500 whitespace-nowrap", esc(t("scen.rulesCount", { n: s.rules_count }))));
-  line1.appendChild(right);
+  right.appendChild(el("span", "text-xs text-slate-500 whitespace-nowrap shrink-0", esc(t("scen.rulesCount", { n: s.rules_count }))));
+  line.appendChild(right);
 
-  // --- Строка 2: описание (truncate; без него высоты не добавляется) + контролы ---
-  const line2 = el("div", "flex items-center gap-2 mt-1.5");
-  if (s.description) {
-    const desc = el("div", "flex-1 min-w-0 text-xs text-slate-500 truncate");
-    desc.textContent = s.description; // безопасный рендер (арх. §11)
-    desc.title = s.description;
-    line2.appendChild(desc);
-  } else {
-    line2.appendChild(el("div", "flex-1"));
-  }
-
-  const controls = el("div", "ml-auto flex items-center gap-1");
+  const controls = el("div", "flex items-center gap-1 shrink-0");
   // Тумблер отражает статус; при запросе в полёте — целевое положение + pending.
   const checked = pendingTarget ? pendingTarget === "active" : active;
   controls.appendChild(scenarioSwitch({
@@ -180,8 +184,8 @@ function scenarioRow(s) {
   });
 
   controls.append(editBtn, delBtn);
-  line2.appendChild(controls);
-  row.append(line1, line2);
+  line.appendChild(controls);
+  row.appendChild(line);
 
   // Клик по телу строки (вне контролов) → редактор (паттерн ruleRow, UX §4.4).
   row.addEventListener("click", (e) => {
